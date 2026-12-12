@@ -54,6 +54,14 @@ public final class SbkSolidBuilder {
     }
 
     /**
+     * Steps over bytes that were written into the solid stream but belong to no file, because reading the file
+     * failed after part of it had already been written. No entry refers to them.
+     */
+    public void skip(long bytes) {
+        this.solidStreamOffset += bytes;
+    }
+
+    /**
      * Returns the index entries for all files added so far.
      *
      * @return unmodifiable list of index entries in insertion order
