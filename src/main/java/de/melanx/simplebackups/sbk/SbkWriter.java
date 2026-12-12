@@ -303,11 +303,18 @@ public final class SbkWriter {
         };
     }
 
-    private static byte[] stripGzip(byte[] bytes) {
+    /**
+     * Files that are not valid gzip (some mods write uncompressed or damaged .dat files) throw, so the caller stores
+     * them unmodified. The reader always gzips NBT files again, which would otherwise change such files.
+     */
+    private static byte[] stripGzip(byte[] bytes) throws IOException {
+        if (bytes.length < 2 || (bytes[0] & 0xFF) != 0x1F || (bytes[1] & 0xFF) != 0x8B) {
+            // not gzip at all (uncompressed NBT or empty), as opposed to damaged gzip data below
+            throw new SbkUnconvertibleException("it is not gzip-compressed");
+        }
+
         try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
             return gzip.readAllBytes();
-        } catch (IOException e) {
-            return bytes;
         }
     }
 
