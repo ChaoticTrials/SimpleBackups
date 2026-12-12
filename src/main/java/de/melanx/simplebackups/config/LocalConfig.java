@@ -91,7 +91,9 @@ public class LocalConfig {
         backupFormat = builder.comment("Defines the backup format.",
                         "If you choose ZSTD or SBK with ZSTD, you need to download the zstd-jni file and put it in " + ToolsLoader.RELATIVE_TOOLS_DIR,
                         "A direct download link is here: https://repo1.maven.org/maven2/com/github/luben/zstd-jni/1.5.7-7/zstd-jni-1.5.7-7.jar",
-                        "DO NOT extract the jar file. For more information about this tool, visit its GitHub repo: https://github.com/luben/zstd-jni")
+                        "DO NOT extract the jar file. For more information about this tool, visit its GitHub repo: https://github.com/luben/zstd-jni",
+                        "",
+                        "DISCLAIMER: SBK is a compression format written by AI. All the SBK code was written by AI. More information in my blog post: https://wiki.chaotictrials.de/blog/simplebackups-sbk")
                 .defineEnum("backupFormat", CompressionBase.BackupFormat.ZIP);
         preCopy = builder
                 .comment(
