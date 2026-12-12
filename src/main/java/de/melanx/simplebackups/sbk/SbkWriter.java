@@ -104,13 +104,7 @@ public final class SbkWriter {
         ExecutorService pool = Executors.newFixedThreadPool(nThreads);
         try {
             long written = SbkWriter.doCompress(sourceDir, files, levelName, partFile, algorithm, level, maxInFlight, pool, onReadError, progress);
-            try {
-                Files.move(partFile, outputFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(partFile, outputFile, StandardCopyOption.REPLACE_EXISTING);
-            }
-
-            SbkWriter.syncDirectory(outputFile.toAbsolutePath().getParent());
+            SbkWriter.moveIntoPlace(partFile, outputFile);
             return written;
         } catch (Throwable t) {
             // frames still waiting to be compressed are no longer needed
@@ -218,6 +212,19 @@ public final class SbkWriter {
      */
     public static boolean isBeingWritten(Path partFile) {
         return SbkWriter.WRITING.contains(partFile.toAbsolutePath().normalize());
+    }
+
+    /**
+     * Gives a complete file, already synced to disk, its final name, replacing a file of that name.
+     */
+    public static void moveIntoPlace(Path partFile, Path target) throws IOException {
+        try {
+            Files.move(partFile, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(partFile, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        SbkWriter.syncDirectory(target.toAbsolutePath().getParent());
     }
 
     /**
