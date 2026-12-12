@@ -3,6 +3,8 @@ package de.melanx.simplebackups.sbk;
 import net.jpountz.lz4.LZ4BlockInputStream;
 
 import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -84,6 +86,7 @@ public final class McapProcessor {
         // Decompress each chunk to raw NBT
         record ChunkEntry(int x, int z, int timestamp, byte[] rawNbt) {}
         List<ChunkEntry> entries = new ArrayList<>(occupied.size());
+        long unpackedSize = 0;
         for (ChunkLoc loc : occupied) {
             // Anything that does not look like a healthy region file is refused, so the caller keeps the
             // file's bytes as they are. Skipping the chunk would lose it, and a garbage location table must
@@ -107,7 +110,9 @@ public final class McapProcessor {
                 throw McapProcessor.corrupt(loc.x(), loc.z(), "it is truncated");
             }
 
-            byte[] rawNbt = McapProcessor.decompress(compressionType, compressedNbt);
+            // all chunks are held in memory together, so the limit is for their sum
+            byte[] rawNbt = McapProcessor.decompress(compressionType, compressedNbt, (int) (SbkWriter.MAX_UNPACKED_SIZE - unpackedSize));
+            unpackedSize += rawNbt.length;
             McapProcessor.checkFitsInRegion(rawNbt, loc.x(), loc.z());
 
             // last-saved time of the chunk: big-endian u32 at slot * 4 in the second header sector
@@ -115,25 +120,24 @@ public final class McapProcessor {
             entries.add(new ChunkEntry(loc.x(), loc.z(), timestamp, rawNbt));
         }
 
-        // Write MCAP
-        ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-        outputStream.write(MAGIC);
-        int count = entries.size();
-        outputStream.write(count & 0xFF); // chunk_count u16 LE
-        outputStream.write((count >>> 8) & 0xFF);
+        // Write MCAP into an array of the exact size: a growing buffer would hold the chunks several times over
+        int mcapSize = MAGIC.length + 2;
         for (ChunkEntry entry : entries) {
-            outputStream.write(entry.x());
-            outputStream.write(entry.z());
-            McapProcessor.writeIntLE(outputStream, entry.timestamp());
-            int rawLen = entry.rawNbt().length;
-            outputStream.write(rawLen & 0xFF); // raw_len u32 LE
-            outputStream.write((rawLen >>> 8) & 0xFF);
-            outputStream.write((rawLen >>> 16) & 0xFF);
-            outputStream.write((rawLen >>> 24) & 0xFF);
-            outputStream.write(entry.rawNbt());
+            mcapSize += 10 + entry.rawNbt().length; // local_x, local_z, timestamp, raw_len, nbt_data
         }
 
-        return outputStream.toByteArray();
+        ByteBuffer out = ByteBuffer.allocate(mcapSize).order(ByteOrder.LITTLE_ENDIAN);
+        out.put(MAGIC);
+        out.putShort((short) entries.size()); // chunk_count u16 LE
+        for (ChunkEntry entry : entries) {
+            out.put((byte) entry.x());
+            out.put((byte) entry.z());
+            out.putInt(entry.timestamp()); // timestamp u32 LE
+            out.putInt(entry.rawNbt().length); // raw_len u32 LE
+            out.put(entry.rawNbt());
+        }
+
+        return out.array();
     }
 
     /**
@@ -265,18 +269,11 @@ public final class McapProcessor {
         return ((bytes[offset] & 0xFF) << 24) | ((bytes[offset + 1] & 0xFF) << 16) | ((bytes[offset + 2] & 0xFF) << 8) | (bytes[offset + 3] & 0xFF);
     }
 
-    private static void writeIntLE(OutputStream out, int value) throws IOException {
-        out.write(value & 0xFF);
-        out.write((value >>> 8) & 0xFF);
-        out.write((value >>> 16) & 0xFF);
-        out.write((value >>> 24) & 0xFF);
-    }
-
     private static SbkException corrupt(int x, int z, String reason) {
         return new SbkException("Corrupt region file, chunk " + x + "," + z + ": " + reason);
     }
 
-    private static byte[] decompress(int compressionType, byte[] data) throws IOException {
+    private static byte[] decompress(int compressionType, byte[] data, int limit) throws IOException {
         if ((compressionType & EXTERNAL_CHUNK_FLAG) != 0) {
             // vanilla stores chunks larger than about 1 MB in a separate c.<x>.<z>.mcc file
             throw new SbkUnconvertibleException("it has chunks stored in external .mcc files");
@@ -285,18 +282,24 @@ public final class McapProcessor {
         return switch(compressionType) {
             case 1 -> { // gzip
                 try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(data))) {
-                    yield gzip.readAllBytes();
+                    yield SbkWriter.readUnpacked(gzip, limit);
                 }
             }
             case 2 -> { // zlib
                 try (InflaterInputStream inflater = new InflaterInputStream(new ByteArrayInputStream(data))) {
-                    yield inflater.readAllBytes();
+                    yield SbkWriter.readUnpacked(inflater, limit);
                 }
             }
-            case 3 -> data; // uncompressed
+            case 3 -> { // uncompressed
+                if (data.length > limit) {
+                    throw SbkWriter.tooLargeUnpacked();
+                }
+
+                yield data;
+            }
             case 4 -> { // lz4 (vanilla writes lz4-java's block stream format)
                 try (LZ4BlockInputStream lz4 = LZ4BlockInputStream.newBuilder().build(new ByteArrayInputStream(data))) {
-                    yield lz4.readAllBytes();
+                    yield SbkWriter.readUnpacked(lz4, limit);
                 }
             }
             default -> throw new SbkException("Unknown MCA compression type: " + compressionType);
