@@ -51,9 +51,9 @@ public final class SbkFrameCompressor {
      *
      * @param compressed      compressed bytes
      * @param algorithm       algorithm declared in the archive header
-     * @param expectedRawSize declared raw size; used as a decompression-bomb guard
+     * @param expectedRawSize declared raw size; the data must decompress to exactly this many bytes
      * @return decompressed bytes
-     * @throws SbkException if decompressed size exceeds {@code expectedRawSize},
+     * @throws SbkException if decompressed size differs from {@code expectedRawSize},
      *                      or if zstd is required but zstd-jni is not available
      */
     public static byte[] decompress(byte[] compressed, SbkAlgorithm algorithm, long expectedRawSize) throws IOException {
@@ -96,11 +96,16 @@ public final class SbkFrameCompressor {
                 total += read;
 
                 if (total > expectedRawSize) {
-                    throw new SbkException("lzma2 frame decompressed beyond declared size " + expectedRawSize);
+                    throw new SbkException("lzma2 data decompressed beyond the declared size " + expectedRawSize);
                 }
 
                 outputStream.write(buf, 0, read);
             }
+        }
+
+        // a shorter result would otherwise only be noticed for files that need the missing bytes
+        if (total != expectedRawSize) {
+            throw new SbkException("lzma2 data decompressed to " + total + " bytes instead of the declared " + expectedRawSize);
         }
 
         return outputStream.toByteArray();
@@ -141,11 +146,16 @@ public final class SbkFrameCompressor {
                 total += read;
 
                 if (total > expectedRawSize) {
-                    throw new SbkException("zstd frame decompressed beyond declared size " + expectedRawSize);
+                    throw new SbkException("zstd data decompressed beyond the declared size " + expectedRawSize);
                 }
 
                 outputStream.write(buf, 0, read);
             }
+        }
+
+        // a shorter result would otherwise only be noticed for files that need the missing bytes
+        if (total != expectedRawSize) {
+            throw new SbkException("zstd data decompressed to " + total + " bytes instead of the declared " + expectedRawSize);
         }
 
         return outputStream.toByteArray();

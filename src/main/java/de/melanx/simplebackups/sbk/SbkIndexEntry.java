@@ -3,6 +3,9 @@ package de.melanx.simplebackups.sbk;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -58,7 +61,17 @@ public record SbkIndexEntry(String path, long mtimeMs, SbkGroup group, long stre
         // path bytes
         byte[] pathBytes = new byte[pathLen];
         in.readFully(pathBytes);
-        String path = new String(pathBytes, StandardCharsets.UTF_8);
+        String path;
+        try {
+            // decoding leniently would replace invalid bytes and restore the file under another name
+            path = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(pathBytes))
+                    .toString();
+        } catch (CharacterCodingException e) {
+            throw new SbkException("Invalid UTF-8 in index path", e);
+        }
 
         // mtime_ms i64 LE
         long mtimeMs = Long.reverseBytes(in.readLong());
