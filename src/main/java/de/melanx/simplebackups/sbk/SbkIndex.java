@@ -21,6 +21,7 @@ public final class SbkIndex {
      * Decompression-bomb guard for the index block.
      */
     private static final long MAX_INDEX_RAW_SIZE = 1024L * 1024 * 1024; // 1 GiB
+    private static final long MAX_INDEX_ENTRIES = 10_000_000;
 
     private SbkIndex() {}
 
@@ -71,15 +72,22 @@ public final class SbkIndex {
      * @param in               stream positioned at the index block start
      * @param algorithm        algorithm declared in the archive header
      * @param compressedSize   bytes to read (from {@link SbkHeader#indexCompressedSize})
+     * @param rawSize          decompressed size (from {@link SbkHeader#indexRawSize}); must match exactly
      * @param expectedChecksum stored checksum (from {@link SbkHeader#indexChecksum})
      * @param formatVersion    format version from the header; decides the layout of the entries
      * @throws SbkException if the checksum mismatches or the compressed/decompressed
      *                      size exceeds the sanity limits
      */
-    public static List<SbkIndexEntry> read(InputStream in, SbkAlgorithm algorithm, long compressedSize, int expectedChecksum, int formatVersion) throws IOException {
-        if (compressedSize > MAX_INDEX_COMPRESSED_SIZE) {
-            throw new SbkException("Index compressed size " + compressedSize
+    public static List<SbkIndexEntry> read(InputStream in, SbkAlgorithm algorithm, long compressedSize, long rawSize, int expectedChecksum, int formatVersion) throws IOException {
+        // unsigned on disk: negative values are above the limits too
+        if (compressedSize < 0 || compressedSize > MAX_INDEX_COMPRESSED_SIZE) {
+            throw new SbkException("Index compressed size " + Long.toUnsignedString(compressedSize)
                     + " exceeds sanity limit " + MAX_INDEX_COMPRESSED_SIZE);
+        }
+
+        if (rawSize < 0 || rawSize > MAX_INDEX_RAW_SIZE) {
+            throw new SbkException("Index raw size " + Long.toUnsignedString(rawSize)
+                    + " exceeds sanity limit " + MAX_INDEX_RAW_SIZE);
         }
 
         byte[] compressed = new byte[(int) compressedSize];
@@ -92,7 +100,7 @@ public final class SbkIndex {
                     + " actual=0x" + Integer.toHexString(checksum));
         }
 
-        byte[] raw = SbkFrameCompressor.decompress(compressed, algorithm, MAX_INDEX_RAW_SIZE);
+        byte[] raw = SbkFrameCompressor.decompress(compressed, algorithm, rawSize);
 
         DataInputStream dis = new DataInputStream(new ByteArrayInputStream(raw));
         // Read entry count (u64 LE) - must consume what write() emitted
@@ -101,13 +109,18 @@ public final class SbkIndex {
             entryCount |= ((long) dis.readUnsignedByte()) << shift;
         }
 
-        List<SbkIndexEntry> entries = new ArrayList<>((int) Math.min(entryCount, 65536));
-        for (long i = 0; i < entryCount; i++) {
-            if (dis.available() == 0) {
-                break;
-            }
+        if (entryCount < 0 || entryCount > MAX_INDEX_ENTRIES) {
+            throw new SbkException("Index entry count " + Long.toUnsignedString(entryCount) + " exceeds sanity limit " + MAX_INDEX_ENTRIES);
+        }
 
-            entries.add(SbkIndexEntry.read(dis, formatVersion));
+        List<SbkIndexEntry> entries = new ArrayList<>((int) Math.min(entryCount, 65536));
+        try {
+            for (long i = 0; i < entryCount; i++) {
+                entries.add(SbkIndexEntry.read(dis, formatVersion));
+            }
+        } catch (EOFException e) {
+            // a shorter file list would silently leave files out of a restore
+            throw new SbkException("Truncated index: " + entries.size() + " of " + entryCount + " entries", e);
         }
 
         return entries;
