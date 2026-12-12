@@ -11,7 +11,7 @@ import java.io.RandomAccessFile;
  * <pre>
  *  Byte   Size  Field
  *  0–7      8   magic = "SBK!V1\r\n"
- *  8        1   format_version
+ *  8        1   format_version         (2 is written; 1 and 2 are read)
  *  9        1   flags
  *  10       1   compression_algorithm  (0 = lzma2, 1 = zstd)
  *  11–14    4   reserved               must be 0x00000000
@@ -29,7 +29,9 @@ import java.io.RandomAccessFile;
 public final class SbkHeader {
 
     public static final byte[] MAGIC = {0x53, 0x42, 0x4B, 0x21, 0x56, 0x31, 0x0D, 0x0A};
-    public static final int FORMAT_VERSION = 1;
+    // Version 2 adds stream_checksum to index entries and chunk timestamps to MCAP streams
+    public static final int FORMAT_VERSION = 2;
+    public static final int MIN_FORMAT_VERSION = 1;
     public static final int DISK_SIZE = 79;
     public static final long DEFAULT_FRAME_SIZE = 16L * 1024 * 1024;
 
@@ -120,7 +122,7 @@ public final class SbkHeader {
 
         // 2. Version
         int version = buf[8] & 0xFF;
-        if (version != FORMAT_VERSION) {
+        if (version < MIN_FORMAT_VERSION || version > FORMAT_VERSION) {
             throw new SbkException("Unsupported SBK format version: " + version);
         }
 
