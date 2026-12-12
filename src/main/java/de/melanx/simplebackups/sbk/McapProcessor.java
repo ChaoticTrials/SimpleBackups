@@ -54,14 +54,15 @@ public final class McapProcessor {
      * Reads all occupied chunks, decompresses them, sorts by Hilbert index, writes MCAP.
      */
     public static byte[] toMcap(byte[] mcaBytes) throws IOException {
-        if (mcaBytes.length < SECTOR_SIZE * 2) {
-            // Empty or too small region file
-            ByteArrayOutputStream outputStream = new ByteArrayOutputStream(6);
-            outputStream.write(MAGIC);
-            outputStream.write(0); // chunk_count lo
-            outputStream.write(0); // chunk_count hi
+        // Too short for the two header sectors, so restoring would give a different file: stored unmodified instead
+        if (mcaBytes.length == 0) {
+            // Minecraft leaves empty region files behind; restoring them as an empty 8 KiB region would change them
+            throw new SbkUnconvertibleException("it is empty");
+        }
 
-            return outputStream.toByteArray();
+        if (mcaBytes.length < SECTOR_SIZE * 2) {
+            // a truncated region file, e.g. after the disk ran full: converting it would lose whatever it holds
+            throw new SbkException("Region file is only " + mcaBytes.length + " bytes long, too short for its header");
         }
 
         // Read location table: 1024 u32 BE entries (z-major, x-minor)
