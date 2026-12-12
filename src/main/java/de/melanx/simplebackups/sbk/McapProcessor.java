@@ -34,6 +34,8 @@ public final class McapProcessor {
 
     public static final byte[] MAGIC = {0x4D, 0x43, 0x41, 0x50};
     private static final int SECTOR_SIZE = 4096;
+    // Set on the compression type of a chunk whose data lives in an external .mcc file
+    private static final int EXTERNAL_CHUNK_FLAG = 128;
 
     private McapProcessor() {}
 
@@ -198,6 +200,11 @@ public final class McapProcessor {
     }
 
     private static byte[] decompress(int compressionType, byte[] data) throws IOException {
+        if ((compressionType & EXTERNAL_CHUNK_FLAG) != 0) {
+            // vanilla stores chunks larger than about 1 MB in a separate c.<x>.<z>.mcc file
+            throw new SbkUnconvertibleException("it has chunks stored in external .mcc files");
+        }
+
         return switch(compressionType) {
             case 1 -> { // gzip
                 try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(data))) {
