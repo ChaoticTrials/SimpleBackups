@@ -71,7 +71,8 @@ public class SbkMerger extends MergerBase {
                     .algorithm(CommonConfig.sbkAlgorithm())
                     .build();
 
-            SbkWriter.compress(sourceDir, files, Path.of(levelName), this.mergedBackupPath(), options, SbkProgress.SILENT);
+            // the files were just extracted, a file that cannot be read means the merged backup would be incomplete
+            SbkWriter.compress(sourceDir, files, Path.of(levelName), this.mergedBackupPath(), options, SbkReadErrorHandler.FAIL, SbkProgress.SILENT);
         } catch (IOException e) {
             throw onError.apply(e);
         } finally {
