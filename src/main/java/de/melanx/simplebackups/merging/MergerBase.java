@@ -8,13 +8,15 @@ import de.melanx.simplebackups.BackupChain;
 import de.melanx.simplebackups.SimpleBackups;
 import de.melanx.simplebackups.compression.CompressionBase;
 import de.melanx.simplebackups.config.CommonConfig;
+import de.melanx.simplebackups.sbk.SbkWriter;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.Component;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.channels.FileChannel;
+import java.nio.file.*;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +28,7 @@ public abstract class MergerBase {
 
     // Only one merge at a time. Not stored with the world, so it cannot stay set after a crash or restart
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
+    private static final String MERGED_BACKUP_PREFIX = "merged_backup-";
 
     protected final BackupChain chain;
     protected final CommandContext<CommandSourceStack> commandContext;
@@ -72,10 +75,77 @@ public abstract class MergerBase {
      */
     protected Path mergedBackupPath() {
         if (this.mergedBackupPath == null) {
-            this.mergedBackupPath = this.outputDirectory().resolve("merged_backup-" + UUID.randomUUID() + this.chain.getFormat().getExtension());
+            this.mergedBackupPath = this.outputDirectory().resolve(MERGED_BACKUP_PREFIX + UUID.randomUUID() + this.chain.getFormat().getExtension());
         }
 
         return this.mergedBackupPath;
+    }
+
+    /**
+     * Writes the merged backup under a temporary name and gives it its final name only once it is complete and on
+     * disk; if writing fails, the temporary file is deleted. So a failed merge, or a crash during one, cannot leave a
+     * file behind that looks like a backup.
+     *
+     * @param writer writes the archive to the stream; it may close the stream
+     */
+    protected void writeMergedBackup(ArchiveWriter writer) throws IOException {
+        Path target = this.mergedBackupPath();
+        Path partFile = SbkWriter.partFile(target);
+        try {
+            // its own resource, so it is closed even if wrapping it fails
+            try (OutputStream out = Files.newOutputStream(partFile)) {
+                writer.write(out);
+            }
+
+            try (FileChannel channel = FileChannel.open(partFile, StandardOpenOption.WRITE)) {
+                channel.force(true);
+            }
+
+            SbkWriter.moveIntoPlace(partFile, target);
+        } catch (Throwable t) {
+            try {
+                Files.deleteIfExists(partFile);
+            } catch (IOException e) {
+                t.addSuppressed(e);
+            }
+
+            throw t;
+        }
+    }
+
+    /**
+     * Merged backups are written under a temporary name, see {@link #writeMergedBackup}. Files that still have that
+     * name were left behind when the game stopped during a merge, and are never complete backups. Called when a server
+     * starts, before a merge can be started on it; skipped while a merge started on an earlier server of this game is
+     * still running.
+     */
+    public static void deleteUnfinishedMerges() {
+        if (RUNNING.get()) {
+            return;
+        }
+
+        Path dir = MergerBase.mainBackupsDir();
+        if (dir == null || !Files.isDirectory(dir)) {
+            return;
+        }
+
+        // only the merged backups themselves: with createSubDirs disabled, this is the folder above the backups
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, MERGED_BACKUP_PREFIX + "*" + SbkWriter.PART_SUFFIX)) {
+            for (Path path : stream) {
+                if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                    continue;
+                }
+
+                try {
+                    Files.delete(path);
+                    SimpleBackups.LOGGER.warn("Deleted unfinished merged backup \"{}\", left behind when the game stopped while writing it", path);
+                } catch (IOException e) {
+                    SimpleBackups.LOGGER.warn("Failed to delete unfinished merged backup \"{}\"", path, e);
+                }
+            }
+        } catch (IOException e) {
+            SimpleBackups.LOGGER.warn("Failed to look for unfinished merged backups in \"{}\"", dir, e);
+        }
     }
 
     protected static Path mainBackupsDir() {
@@ -109,6 +179,12 @@ public abstract class MergerBase {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    @FunctionalInterface
+    protected interface ArchiveWriter {
+
+        void write(OutputStream out) throws IOException;
     }
 
     private class MergingThread extends Thread {
