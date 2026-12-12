@@ -8,10 +8,6 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import de.melanx.simplebackups.BackupChain;
 import de.melanx.simplebackups.BackupChainManager;
-import de.melanx.simplebackups.BackupData;
-import de.melanx.simplebackups.SimpleBackups;
-import de.melanx.simplebackups.config.BackupType;
-import de.melanx.simplebackups.config.CommonConfig;
 import de.melanx.simplebackups.merging.MergerBase;
 import de.melanx.simplebackups.merging.SbkMerger;
 import de.melanx.simplebackups.merging.ZipMerger;
@@ -36,41 +32,22 @@ public class MergeCommand implements Command<CommandSourceStack> {
 
     @Override
     public int run(CommandContext<CommandSourceStack> commandContext) throws CommandSyntaxException {
-        // Check if only modified files should be backed up
-        if (CommonConfig.backupType() == BackupType.FULL_BACKUPS) {
-            throw new SimpleCommandExceptionType(Component.translatable("simplebackups.commands.only_modified")).create();
-        }
+        String chainName = StringArgumentType.getString(commandContext, "chain");
+        BackupChainManager manager = BackupChainManager.get(commandContext.getSource().getServer().storageSource.getLevelId());
+        for (BackupChain chain : manager.getChains()) {
+            if (chain.getParentFolder().getFileName().toString().equals(chainName)) {
+                MergerBase base = switch(chain.getFormat()) {
+                    case ZIP -> new ZipMerger(chain, commandContext);
+                    case ZSTD -> new ZstdMerger(chain, commandContext);
+                    case SBK -> new SbkMerger(chain, commandContext);
+                };
 
-        BackupData data = BackupData.get(commandContext.getSource().getServer());
-
-        // Check if a merge operation is already in progress
-        if (data.isMerging()) {
-            throw new SimpleCommandExceptionType(Component.translatable("simplebackups.commands.is_merging")).create();
-        }
-
-        try {
-            String chainName = commandContext.getArgument("chain", String.class);
-            BackupChainManager manager = BackupChainManager.get(commandContext.getSource().getServer().storageSource.getLevelId());
-            for (BackupChain chain : manager.getChains()) {
-                if (chain.getParentFolder().getFileName().toString().equals(chainName)) {
-                    MergerBase base = switch(chain.getFormat()) {
-                        case ZIP -> new ZipMerger(chain, commandContext);
-                        case ZSTD -> new ZstdMerger(chain, commandContext);
-                        case SBK -> new SbkMerger(chain, commandContext);
-                    };
-
-                    data.startMerging();
-                    base.merge();
-                    break;
-                }
+                // checks the chain's type and that no other merge is running, then merges in the background
+                base.merge();
+                return 1;
             }
-        } catch (IllegalArgumentException e) {
-            SimpleBackups.LOGGER.error("Invalid chain name: {}", commandContext.getArgument("chain", String.class), e);
-            data.stopMerging();
-            return 0;
         }
 
-        data.stopMerging();
-        return 1;
+        throw new SimpleCommandExceptionType(Component.translatable("simplebackups.commands.no_such_chain", chainName)).create();
     }
 }

@@ -9,12 +9,13 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.level.saveddata.SavedDataType;
 
+import java.util.Optional;
+
 public class BackupData extends SavedData {
 
     private long lastSaved;
     private long lastFullBackup;
     private boolean paused;
-    private boolean merging;
     private boolean usesTickCounter;
     private int backupsSinceLastPlayerJoined;
 
@@ -22,21 +23,23 @@ public class BackupData extends SavedData {
                     Codec.LONG.fieldOf("lastSaved").forGetter(BackupData::getLastSaved),
                     Codec.LONG.fieldOf("lastFullBackup").forGetter(BackupData::getLastFullBackup),
                     Codec.BOOL.fieldOf("paused").forGetter(BackupData::isPaused),
-                    Codec.BOOL.fieldOf("merging").forGetter(BackupData::isMerging),
+                    // No longer used, but older versions of the mod require it and otherwise reset the data on a downgrade.
+                    // Optional, so data saved without it can still be read; always present, so it is always written.
+                    Codec.BOOL.optionalFieldOf("merging").forGetter(data -> Optional.of(false)),
                     Codec.BOOL.fieldOf("usesTickCounter").forGetter(BackupData::usesTickCounter),
                     Codec.INT.fieldOf("backupsSinceLastPlayerJoined").forGetter(BackupData::backupsSinceLastPlayerJoined)
             )
-            .apply(instance, BackupData::new));
+            .apply(instance, (lastSaved, lastFullBackup, paused, merging, usesTickCounter, backupsSinceLastPlayerJoined) ->
+                    new BackupData(lastSaved, lastFullBackup, paused, usesTickCounter, backupsSinceLastPlayerJoined)));
 
     public static SavedDataType<BackupData> type() {
-        return new SavedDataType<>(Identifier.fromNamespaceAndPath("simplebackups", "data"), context -> new BackupData(0, 0, false, false, CommonConfig.useTickCounter(), 0), context -> CODEC);
+        return new SavedDataType<>(Identifier.fromNamespaceAndPath("simplebackups", "data"), context -> new BackupData(0, 0, false, CommonConfig.useTickCounter(), 0), context -> CODEC);
     }
 
-    private BackupData(long lastSaved, long lastFullBackup, boolean paused, boolean merging, boolean usesTickCounter, int backupsSinceLastPlayerJoined) {
+    private BackupData(long lastSaved, long lastFullBackup, boolean paused, boolean usesTickCounter, int backupsSinceLastPlayerJoined) {
         this.lastSaved = lastSaved;
         this.lastFullBackup = lastFullBackup;
         this.paused = paused;
-        this.merging = merging;
         this.usesTickCounter = usesTickCounter;
         this.backupsSinceLastPlayerJoined = backupsSinceLastPlayerJoined;
     }
@@ -92,18 +95,6 @@ public class BackupData extends SavedData {
 
         this.backupsSinceLastPlayerJoined = 0;
         this.setDirty();
-    }
-
-    public boolean isMerging() {
-        return this.merging;
-    }
-
-    public void startMerging() {
-        this.merging = true;
-    }
-
-    public void stopMerging() {
-        this.merging = false;
     }
 
     public boolean usesTickCounter() {

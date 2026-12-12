@@ -19,9 +19,13 @@ import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 public abstract class MergerBase {
+
+    // Only one merge at a time. Not stored with the world, so it cannot stay set after a crash or restart
+    private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
 
     protected final BackupChain chain;
     protected final CommandContext<CommandSourceStack> commandContext;
@@ -34,9 +38,18 @@ public abstract class MergerBase {
     }
 
     public void merge() throws CommandSyntaxException {
-        this.collectFiles();
+        if (!RUNNING.compareAndSet(false, true)) {
+            throw new SimpleCommandExceptionType(Component.translatable("simplebackups.commands.is_merging")).create();
+        }
 
-        new MergingThread(this.commandContext).start();
+        try {
+            this.collectFiles();
+            // the thread clears the flag when it is done
+            new MergingThread(this.commandContext).start();
+        } catch (Throwable t) {
+            RUNNING.set(false);
+            throw t;
+        }
     }
 
     protected abstract void mergeFiles(Function<Exception, IllegalStateException> onError);
@@ -72,7 +85,7 @@ public abstract class MergerBase {
     public void collectFiles() throws CommandSyntaxException {
         switch(this.chain.getBackupType()) {
             case FULL_BACKUPS -> {
-                throw new SimpleCommandExceptionType(Component.translatable("simplebackups.commands.only_modified")).create();
+                throw new SimpleCommandExceptionType(Component.translatable("simplebackups.commands.full_backups_chain")).create();
             }
             case INCREMENTAL -> {
                 this.archiveFiles.add(this.chain.getFullBackup());
@@ -80,7 +93,10 @@ public abstract class MergerBase {
             }
             case DIFFERENTIAL -> {
                 this.archiveFiles.add(this.chain.getFullBackup());
-                this.archiveFiles.add(this.chain.getChildren().getLast());
+                // a chain without children only has its full backup so far
+                if (!this.chain.getChildren().isEmpty()) {
+                    this.archiveFiles.add(this.chain.getChildren().getLast());
+                }
             }
         }
     }
@@ -105,17 +121,21 @@ public abstract class MergerBase {
 
         @Override
         public void run() {
-            Path mainBackupsDir = MergerBase.this.outputDirectory();
-            Path mergedBackupPath = MergerBase.this.mergedBackupPath();
             try {
-                MergerBase.this.mergeFiles(e -> new IllegalStateException("Error while processing backups", e));
-            } catch (Exception e) {
-                SimpleBackups.LOGGER.error("Error merging backups", e);
-                this.commandContext.getSource().sendFailure(Component.translatable("simplebackups.commands.error", e.getMessage()));
-                return;
-            }
+                Path mainBackupsDir = MergerBase.this.outputDirectory();
+                Path mergedBackupPath = MergerBase.this.mergedBackupPath();
+                try {
+                    MergerBase.this.mergeFiles(e -> new IllegalStateException("Error while processing backups", e));
+                } catch (Exception e) {
+                    SimpleBackups.LOGGER.error("Error merging backups", e);
+                    this.commandContext.getSource().sendFailure(Component.translatable("simplebackups.commands.error", e.getMessage()));
+                    return;
+                }
 
-            this.commandContext.getSource().sendSuccess(() -> Component.translatable("simplebackups.commands.finished", mainBackupsDir.getParent().relativize(mergedBackupPath).toString()), false);
+                this.commandContext.getSource().sendSuccess(() -> Component.translatable("simplebackups.commands.finished", mainBackupsDir.getParent().relativize(mergedBackupPath).toString()), false);
+            } finally {
+                RUNNING.set(false);
+            }
         }
     }
 }
