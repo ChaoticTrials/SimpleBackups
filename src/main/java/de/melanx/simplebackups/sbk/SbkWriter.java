@@ -169,14 +169,17 @@ public final class SbkWriter {
 
                             try {
                                 preprocessed = SbkWriter.preprocess(group, rawBytes);
-                            } catch (IOException | SbkException e) {
+                            } catch (IOException | RuntimeException e) {
                                 // keep the file as it is instead of losing it or failing the whole backup
                                 if (e instanceof SbkUnconvertibleException) {
                                     // healthy file, e.g. a region file with externally stored chunks: happens on every backup
                                     SimpleBackups.LOGGER.debug("[SBK] Storing {} unmodified, it cannot be preprocessed as {}: {}", file, group, e.getMessage());
-                                } else {
+                                } else if (e instanceof IOException || e instanceof SbkException) {
                                     // damaged file or unknown compression type
                                     SimpleBackups.LOGGER.warn("[SBK] Cannot preprocess {} as {}, storing it unmodified instead: {}", file, group, e.getMessage());
+                                } else {
+                                    // input that preprocessing does not check for: a bug, so keep the stack trace
+                                    SimpleBackups.LOGGER.warn("[SBK] Unexpected error while preprocessing {} as {}, storing it unmodified instead", file, group, e);
                                 }
 
                                 byGroup.get(SbkGroup.RAW).add(file);
