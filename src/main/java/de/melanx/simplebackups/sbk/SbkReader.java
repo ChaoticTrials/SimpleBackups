@@ -133,6 +133,9 @@ public final class SbkReader {
 
                 byte[] preprocessed = SbkFrameExtractor.slice(frameCache, entry, frameSize);
                 byte[] fileBytes = SbkReader.postprocess(entry.group(), preprocessed);
+                if (entry.group() == SbkGroup.RAW) {
+                    SbkReader.checkUnmodified(entry, fileBytes);
+                }
 
                 Path outFile = SbkReader.resolveEntryPath(outputDir, entry.path());
                 Files.createDirectories(outFile.getParent());
@@ -188,6 +191,18 @@ public final class SbkReader {
         }
 
         return resolved;
+    }
+
+    /**
+     * RAW files are stored as they are, so they must match the size and checksum recorded when they were backed up.
+     * Files of the other groups are converted when written, so only their frame checksums can be verified.
+     *
+     * @throws SbkException if the file differs from what was backed up
+     */
+    private static void checkUnmodified(SbkIndexEntry entry, byte[] fileBytes) {
+        if (fileBytes.length != entry.originalSize() || SbkChecksum.xxHash32(fileBytes) != entry.fileChecksum()) {
+            throw new SbkException("Checksum mismatch for " + entry.path());
+        }
     }
 
     private static void evictUnneededFrames(Map<Long, byte[]> frameCache, List<SbkIndexEntry> entries, int currentIndex, long frameSize) {
