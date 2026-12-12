@@ -85,8 +85,9 @@ public final class SbkWriter {
             byGroup.get(SbkGroup.classify(sourceDir.relativize(file))).add(file);
         }
 
+        Comparator<Path> byRelativePath = Comparator.comparing(p -> sourceDir.relativize(p).toString());
         for (SbkGroup g : SbkGroup.values()) {
-            byGroup.get(g).sort(Comparator.comparing(p -> sourceDir.relativize(p).toString()));
+            byGroup.get(g).sort(byRelativePath);
         }
 
         int totalFiles = files.size();
@@ -112,6 +113,11 @@ public final class SbkWriter {
                 ByteArrayOutputStream frameBuffer = new ByteArrayOutputStream((int) SbkHeader.DEFAULT_FRAME_SIZE);
                 Deque<PendingFrame> inFlight = new ArrayDeque<>();
 
+                if (group == SbkGroup.RAW) {
+                    // files that could not be preprocessed by an earlier group were added here
+                    byGroup.get(group).sort(byRelativePath);
+                }
+
                 for (Path file : byGroup.get(group)) {
                     Path rel = sourceDir.relativize(file);
                     String archivePathStr = levelName.resolve(rel).toString().replace('\\', '/');
@@ -123,7 +129,27 @@ public final class SbkWriter {
                         long originalSize = rawBytes.length;
                         int fileChecksum = SbkChecksum.xxHash32(rawBytes);
 
-                        byte[] preprocessed = SbkWriter.preprocess(group, rawBytes);
+                        byte[] preprocessed;
+                        try {
+                            preprocessed = SbkWriter.preprocess(group, rawBytes);
+                        } catch (IOException | SbkException e) {
+                            if (group == SbkGroup.RAW) {
+                                throw e;
+                            }
+
+                            // keep the file as it is instead of losing it or failing the whole backup
+                            if (e instanceof SbkUnconvertibleException) {
+                                // healthy file, e.g. a region file with externally stored chunks: happens on every backup
+                                SimpleBackups.LOGGER.debug("[SBK] Storing {} unmodified, it cannot be preprocessed as {}: {}", file, group, e.getMessage());
+                            } else {
+                                // damaged file or unknown compression type
+                                SimpleBackups.LOGGER.warn("[SBK] Cannot preprocess {} as {}, storing it unmodified instead: {}", file, group, e.getMessage());
+                            }
+
+                            byGroup.get(SbkGroup.RAW).add(file);
+                            continue;
+                        }
+
                         //noinspection UnusedAssignment
                         rawBytes = null;
 
