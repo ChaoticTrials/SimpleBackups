@@ -173,7 +173,9 @@ public final class SbkWriter {
                     }
 
                     if (preprocessed != null) {
-                        builder.add(archivePathStr, preprocessed.length, originalSize, mtimeMs, fileChecksum);
+                        // RAW files are stored as they are, so their stream checksum is the file checksum
+                        int streamChecksum = group == SbkGroup.RAW ? fileChecksum : SbkChecksum.xxHash32(preprocessed);
+                        builder.add(archivePathStr, preprocessed.length, originalSize, mtimeMs, fileChecksum, streamChecksum);
 
                         int written = 0;
                         while (written < preprocessed.length) {
