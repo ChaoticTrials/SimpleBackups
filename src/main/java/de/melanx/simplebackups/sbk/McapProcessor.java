@@ -1,6 +1,6 @@
 package de.melanx.simplebackups.sbk;
 
-import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream;
+import net.jpountz.lz4.LZ4BlockInputStream;
 
 import java.io.*;
 import java.util.ArrayList;
@@ -210,9 +210,9 @@ public final class McapProcessor {
                 }
             }
             case 3 -> data; // uncompressed
-            case 4 -> { // zstd
-                try (ZstdCompressorInputStream zstd = new ZstdCompressorInputStream(new ByteArrayInputStream(data))) {
-                    yield zstd.readAllBytes();
+            case 4 -> { // lz4 (vanilla writes lz4-java's block stream format)
+                try (LZ4BlockInputStream lz4 = LZ4BlockInputStream.newBuilder().build(new ByteArrayInputStream(data))) {
+                    yield lz4.readAllBytes();
                 }
             }
             default -> throw new SbkException("Unknown MCA compression type: " + compressionType);
