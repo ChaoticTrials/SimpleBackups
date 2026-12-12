@@ -58,11 +58,12 @@ public final class SbkWriter {
      * @param files      pre-filtered list of absolute file paths to the archive
      * @param levelName  world name path, prepended to relative paths in the index
      * @param outputFile target {@code .sbk} file; created or overwritten
-     * @param options    compression parameters
-     * @param progress   progress callback
+     * @param options     compression parameters
+     * @param onReadError decides whether a file that cannot be read is left out or aborts the archive
+     * @param progress    progress callback
      * @return number of files written
      */
-    public static long compress(Path sourceDir, List<Path> files, Path levelName, Path outputFile, SbkWriteOptions options, SbkProgress progress) throws IOException {
+    public static long compress(Path sourceDir, List<Path> files, Path levelName, Path outputFile, SbkWriteOptions options, SbkReadErrorHandler onReadError, SbkProgress progress) throws IOException {
         SbkAlgorithm algorithm = SbkWriter.resolveAlgorithm(options.preferredAlgorithm);
         int level = options.lzmaPreset;
 
@@ -71,7 +72,7 @@ public final class SbkWriter {
 
         ExecutorService pool = Executors.newFixedThreadPool(nThreads);
         try {
-            return SbkWriter.doCompress(sourceDir, files, levelName, outputFile, algorithm, level, maxInFlight, pool, progress);
+            return SbkWriter.doCompress(sourceDir, files, levelName, outputFile, algorithm, level, maxInFlight, pool, onReadError, progress);
         } catch (Throwable t) {
             // frames still waiting to be compressed are no longer needed
             pool.shutdownNow();
@@ -88,7 +89,7 @@ public final class SbkWriter {
         }
     }
 
-    private static long doCompress(Path sourceDir, List<Path> files, Path levelName, Path outputFile, SbkAlgorithm algorithm, int level, int maxInFlight, ExecutorService pool, SbkProgress progress) throws IOException {
+    private static long doCompress(Path sourceDir, List<Path> files, Path levelName, Path outputFile, SbkAlgorithm algorithm, int level, int maxInFlight, ExecutorService pool, SbkReadErrorHandler onReadError, SbkProgress progress) throws IOException {
         // --- Classify + sort ---
         Map<SbkGroup, List<Path>> byGroup = new EnumMap<>(SbkGroup.class);
         for (SbkGroup g : SbkGroup.values()) byGroup.put(g, new ArrayList<>());
@@ -167,7 +168,8 @@ public final class SbkWriter {
                             continue;
                         }
                     } catch (IOException e) {
-                        SimpleBackups.LOGGER.error("Failed to read file {}", file, e);
+                        // skips the file or aborts the archive, as the caller decides
+                        onReadError.handle(file, e);
                     }
 
                     if (preprocessed != null) {
