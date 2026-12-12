@@ -23,9 +23,9 @@ public class ZstdMerger extends MergerBase {
 
     @Override
     protected void mergeFiles(Function<Exception, IllegalStateException> onError) {
-        try (OutputStream outputStream = ToolsLoader.wrapWithZstd(new FileOutputStream(this.mergedBackupPath().toFile()), -1)) {
-            TarArchiveOutputStream tarOut = new TarArchiveOutputStream(outputStream);
-
+        try (OutputStream outputStream = ToolsLoader.wrapWithZstd(new FileOutputStream(this.mergedBackupPath().toFile()), -1);
+             // closing the tar stream writes the end-of-archive marker and pads the last record
+             TarArchiveOutputStream tarOut = new TarArchiveOutputStream(outputStream)) {
             tarOut.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX);
             tarOut.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX);
             tarOut.setAddPaxHeadersForNonAsciiNames(true);
