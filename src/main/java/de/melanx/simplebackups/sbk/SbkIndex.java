@@ -72,10 +72,11 @@ public final class SbkIndex {
      * @param algorithm        algorithm declared in the archive header
      * @param compressedSize   bytes to read (from {@link SbkHeader#indexCompressedSize})
      * @param expectedChecksum stored checksum (from {@link SbkHeader#indexChecksum})
+     * @param formatVersion    format version from the header; decides the layout of the entries
      * @throws SbkException if the checksum mismatches or the compressed/decompressed
      *                      size exceeds the sanity limits
      */
-    public static List<SbkIndexEntry> read(InputStream in, SbkAlgorithm algorithm, long compressedSize, int expectedChecksum) throws IOException {
+    public static List<SbkIndexEntry> read(InputStream in, SbkAlgorithm algorithm, long compressedSize, int expectedChecksum, int formatVersion) throws IOException {
         if (compressedSize > MAX_INDEX_COMPRESSED_SIZE) {
             throw new SbkException("Index compressed size " + compressedSize
                     + " exceeds sanity limit " + MAX_INDEX_COMPRESSED_SIZE);
@@ -106,7 +107,7 @@ public final class SbkIndex {
                 break;
             }
 
-            entries.add(SbkIndexEntry.read(dis));
+            entries.add(SbkIndexEntry.read(dis, formatVersion));
         }
 
         return entries;

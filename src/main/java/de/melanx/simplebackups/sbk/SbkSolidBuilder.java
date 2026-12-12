@@ -34,9 +34,10 @@ public final class SbkSolidBuilder {
      * @param streamRawSize byte count of the preprocessed data in the solid stream
      * @param originalSize  file size before preprocessing
      * @param mtimeMs       last-modified time in milliseconds since Unix epoch
-     * @param checksum      xxHash32 of the original file bytes (before preprocessing)
+     * @param checksum       xxHash32 of the original file bytes (before preprocessing)
+     * @param streamChecksum xxHash32 of the preprocessed bytes in the solid stream
      */
-    public void add(String relativePath, long streamRawSize, long originalSize, long mtimeMs, int checksum) {
+    public void add(String relativePath, long streamRawSize, long originalSize, long mtimeMs, int checksum, int streamChecksum) {
         this.entries.add(
                 new SbkIndexEntry(
                         relativePath,
@@ -45,7 +46,8 @@ public final class SbkSolidBuilder {
                         this.solidStreamOffset,
                         streamRawSize,
                         originalSize,
-                        checksum
+                        checksum,
+                        streamChecksum
                 )
         );
         this.solidStreamOffset += streamRawSize;

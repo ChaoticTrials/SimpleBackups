@@ -26,9 +26,12 @@ import java.util.zip.InflaterInputStream;
  *   For each chunk in ascending Hilbert order:
  *     local_x    u8
  *     local_z    u8
+ *     timestamp  u32 LE    last-saved time from the region's timestamp table (format version 2 and later only)
  *     raw_len    u32 LE    decompressed NBT byte count
  *     nbt_data   ...       raw (decompressed) NBT bytes
  * </pre>
+ * The layout is chosen by the archive's format version, not by the stream. {@link #toMcap} always writes the
+ * current layout; chunks read from a version 1 stream restore with timestamp 0.
  */
 public final class McapProcessor {
 
@@ -79,7 +82,7 @@ public final class McapProcessor {
         occupied.sort(Comparator.comparingInt(c -> HilbertCurve.index(c.x(), c.z())));
 
         // Decompress each chunk to raw NBT
-        record ChunkEntry(int x, int z, byte[] rawNbt) {}
+        record ChunkEntry(int x, int z, int timestamp, byte[] rawNbt) {}
         List<ChunkEntry> entries = new ArrayList<>(occupied.size());
         for (ChunkLoc loc : occupied) {
             // Anything that does not look like a healthy region file is refused, so the caller keeps the
@@ -107,7 +110,9 @@ public final class McapProcessor {
             byte[] rawNbt = McapProcessor.decompress(compressionType, compressedNbt);
             McapProcessor.checkFitsInRegion(rawNbt, loc.x(), loc.z());
 
-            entries.add(new ChunkEntry(loc.x(), loc.z(), rawNbt));
+            // last-saved time of the chunk: big-endian u32 at slot * 4 in the second header sector
+            int timestamp = McapProcessor.readIntBE(mcaBytes, SECTOR_SIZE + (loc.z() * 32 + loc.x()) * 4);
+            entries.add(new ChunkEntry(loc.x(), loc.z(), timestamp, rawNbt));
         }
 
         // Write MCAP
@@ -119,6 +124,7 @@ public final class McapProcessor {
         for (ChunkEntry entry : entries) {
             outputStream.write(entry.x());
             outputStream.write(entry.z());
+            McapProcessor.writeIntLE(outputStream, entry.timestamp());
             int rawLen = entry.rawNbt().length;
             outputStream.write(rawLen & 0xFF); // raw_len u32 LE
             outputStream.write((rawLen >>> 8) & 0xFF);
@@ -133,8 +139,10 @@ public final class McapProcessor {
     /**
      * Convert MCAP bytes back to MCA bytes.
      * Re-compresses each chunk with zlib level 6 (type=2), rebuilds 8 KiB header.
+     *
+     * @param formatVersion format version of the archive the stream comes from; decides the layout
      */
-    public static byte[] fromMcap(byte[] mcapBytes) throws IOException {
+    public static byte[] fromMcap(byte[] mcapBytes, int formatVersion) throws IOException {
         DataInputStream in = new DataInputStream(new ByteArrayInputStream(mcapBytes));
 
         // Validate magic
@@ -147,11 +155,13 @@ public final class McapProcessor {
         int countHi = in.readUnsignedByte();
         int chunkCount = countLo | (countHi << 8);
 
-        record ChunkData(int x, int z, byte[] rawNbt) {}
+        record ChunkData(int x, int z, int timestamp, byte[] rawNbt) {}
         List<ChunkData> chunks = new ArrayList<>(chunkCount);
         for (int i = 0; i < chunkCount; i++) {
             int x = in.readUnsignedByte();
             int z = in.readUnsignedByte();
+            // version 1 streams have no timestamps, those chunks restore with 0
+            int timestamp = formatVersion >= 2 ? Integer.reverseBytes(in.readInt()) : 0;
             int b0 = in.readUnsignedByte();
             int b1 = in.readUnsignedByte();
             int b2 = in.readUnsignedByte();
@@ -159,11 +169,11 @@ public final class McapProcessor {
             int rawLen = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
             byte[] rawNbt = in.readNBytes(rawLen);
 
-            chunks.add(new ChunkData(x, z, rawNbt));
+            chunks.add(new ChunkData(x, z, timestamp, rawNbt));
         }
 
         // Re-compress each chunk with zlib level 6
-        record CompressedChunk(int x, int z, byte[] zlibData) {}
+        record CompressedChunk(int x, int z, int timestamp, byte[] zlibData) {}
         List<CompressedChunk> compressed = new ArrayList<>(chunks.size());
         for (ChunkData chunk : chunks) {
             byte[] zlibData = McapProcessor.zlibCompress(chunk.rawNbt(), 6);
@@ -173,12 +183,13 @@ public final class McapProcessor {
                 zlibData = McapProcessor.zlibCompress(chunk.rawNbt(), Deflater.BEST_COMPRESSION);
             }
 
-            compressed.add(new CompressedChunk(chunk.x(), chunk.z(), zlibData));
+            compressed.add(new CompressedChunk(chunk.x(), chunk.z(), chunk.timestamp(), zlibData));
         }
 
-        // Build MCA: location table (4096 bytes) + timestamp table (4096 bytes, zeroed) + chunk sectors
+        // Build MCA: location table (4096 bytes) + timestamp table (4096 bytes) + chunk sectors
         // Offsets start at sector 2 (after the two header sectors)
         int[] locationTable = new int[1024]; // indexed by z*32+x
+        int[] timestampTable = new int[1024]; // indexed by z*32+x, 0 for slots without a chunk
         int currentSector = 2; // sectors 0 and 1 are the header sectors
 
         ByteArrayOutputStream chunkDataOutputStream = new ByteArrayOutputStream();
@@ -204,6 +215,7 @@ public final class McapProcessor {
             for (int p = written; p < padded; p++) chunkDataOut.writeByte(0);
 
             locationTable[idx] = ((currentSector & 0xFFFFFF) << 8) | (sectorCount & 0xFF);
+            timestampTable[idx] = cc.timestamp();
             currentSector += sectorCount;
         }
 
@@ -217,7 +229,7 @@ public final class McapProcessor {
         }
 
         for (int i = 0; i < 1024; i++) {
-            mcaOut.writeInt(0); // timestamp table (zeroed)
+            mcaOut.writeInt(timestampTable[i]); // timestamp table (1024 × u32 BE)
         }
 
         mcaOut.write(chunkData);
@@ -247,6 +259,17 @@ public final class McapProcessor {
      */
     private static int sectorsFor(int compressedLength) {
         return (4 + 1 + compressedLength + SECTOR_SIZE - 1) / SECTOR_SIZE;
+    }
+
+    private static int readIntBE(byte[] bytes, int offset) {
+        return ((bytes[offset] & 0xFF) << 24) | ((bytes[offset + 1] & 0xFF) << 16) | ((bytes[offset + 2] & 0xFF) << 8) | (bytes[offset + 3] & 0xFF);
+    }
+
+    private static void writeIntLE(OutputStream out, int value) throws IOException {
+        out.write(value & 0xFF);
+        out.write((value >>> 8) & 0xFF);
+        out.write((value >>> 16) & 0xFF);
+        out.write((value >>> 24) & 0xFF);
     }
 
     private static SbkException corrupt(int x, int z, String reason) {

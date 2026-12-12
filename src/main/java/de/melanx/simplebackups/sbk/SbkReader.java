@@ -44,7 +44,8 @@ public final class SbkReader {
                     new ByteArrayInputStream(indexBytes),
                     header.algorithm,
                     header.indexCompressedSize,
-                    header.indexChecksum);
+                    header.indexChecksum,
+                    header.formatVersion);
 
             int[] groupFrames = new int[SbkGroup.values().length];
             long[] groupSizes = new long[SbkGroup.values().length];
@@ -78,7 +79,8 @@ public final class SbkReader {
                     new ByteArrayInputStream(indexBytes),
                     header.algorithm,
                     header.indexCompressedSize,
-                    header.indexChecksum);
+                    header.indexChecksum,
+                    header.formatVersion);
 
             // Validate every target path before writing anything, so a malicious archive cannot partially extract
             for (SbkIndexEntry entry : entries) {
@@ -132,7 +134,12 @@ public final class SbkReader {
                 }
 
                 byte[] preprocessed = SbkFrameExtractor.slice(frameCache, entry, frameSize);
-                byte[] fileBytes = SbkReader.postprocess(entry.group(), preprocessed);
+                if (entry.group() != SbkGroup.RAW && header.formatVersion >= 2) {
+                    // converted files differ from the original, so check the stored stream instead
+                    SbkReader.checkStream(entry, preprocessed);
+                }
+
+                byte[] fileBytes = SbkReader.postprocess(entry.group(), preprocessed, header.formatVersion);
                 if (entry.group() == SbkGroup.RAW) {
                     SbkReader.checkUnmodified(entry, fileBytes);
                 }
@@ -195,12 +202,19 @@ public final class SbkReader {
 
     /**
      * RAW files are stored as they are, so they must match the size and checksum recorded when they were backed up.
-     * Files of the other groups are converted when written, so only their frame checksums can be verified.
+     * Files of the other groups are converted when written, so their stream checksum is checked before they are
+     * converted back instead ({@link #checkStream}); version 1 archives have none, there only the frame checksums.
      *
      * @throws SbkException if the file differs from what was backed up
      */
     private static void checkUnmodified(SbkIndexEntry entry, byte[] fileBytes) {
         if (fileBytes.length != entry.originalSize() || SbkChecksum.xxHash32(fileBytes) != entry.fileChecksum()) {
+            throw new SbkException("Checksum mismatch for " + entry.path());
+        }
+    }
+
+    private static void checkStream(SbkIndexEntry entry, byte[] preprocessed) {
+        if (SbkChecksum.xxHash32(preprocessed) != entry.streamChecksum()) {
             throw new SbkException("Checksum mismatch for " + entry.path());
         }
     }
@@ -214,9 +228,9 @@ public final class SbkReader {
         frameCache.keySet().retainAll(stillNeeded);
     }
 
-    private static byte[] postprocess(SbkGroup group, byte[] preprocessed) throws IOException {
+    private static byte[] postprocess(SbkGroup group, byte[] preprocessed, int formatVersion) throws IOException {
         return switch(group) {
-            case MCA -> McapProcessor.fromMcap(preprocessed);
+            case MCA -> McapProcessor.fromMcap(preprocessed, formatVersion);
             case NBT -> SbkReader.wrapGzip(preprocessed);
             case JSON, RAW -> preprocessed;
         };
