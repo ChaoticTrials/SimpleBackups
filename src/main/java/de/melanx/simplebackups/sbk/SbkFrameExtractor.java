@@ -10,6 +10,9 @@ import java.util.Set;
  */
 public final class SbkFrameExtractor {
 
+    // the largest array size the JVM reliably allocates
+    private static final long MAX_IN_MEMORY_SIZE = Integer.MAX_VALUE - 8;
+
     private SbkFrameExtractor() {}
 
     /**
@@ -42,6 +45,11 @@ public final class SbkFrameExtractor {
      * @return the raw preprocessed bytes for this entry
      */
     public static byte[] slice(Map<Long, byte[]> frames, SbkIndexEntry entry, long frameSize) {
+        if (entry.streamRawSize() > MAX_IN_MEMORY_SIZE) {
+            // would overflow the int size below; large RAW entries are streamed by SbkReader instead
+            throw new SbkException("Entry " + entry.path() + " is too large to restore in memory: " + entry.streamRawSize() + " bytes");
+        }
+
         int rawSize = (int) entry.streamRawSize();
         if (rawSize == 0) {
             return new byte[0];

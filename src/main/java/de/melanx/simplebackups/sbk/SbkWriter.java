@@ -28,7 +28,9 @@ import java.util.zip.GZIPInputStream;
  * <ol>
  *   <li>Classify each file by extension into its {@link SbkGroup}.</li>
  *   <li>Sort within each group by relative path (deterministic output).</li>
- *   <li>Preprocess: MCA → MCAP, NBT → raw NBT, JSON → compact JSON, RAW → verbatim.</li>
+ *   <li>Preprocess: MCA → MCAP, NBT → raw NBT, JSON → compact JSON. Files that cannot be converted, or are too
+ *       large to convert in memory, are stored as RAW instead. RAW files are streamed verbatim and never held in
+ *       memory as a whole.</li>
  *   <li>Stream preprocessed bytes into a per-group frame buffer (≤ 16 MiB).
  *       Full frames are submitted to a thread pool for parallel compression while
  *       the main thread continues preprocessing. Compressed frames are written in
@@ -46,6 +48,13 @@ import java.util.zip.GZIPInputStream;
  * </pre>
  */
 public final class SbkWriter {
+
+    /**
+     * Larger MCA, NBT and JSON files are stored unmodified: preprocessing holds the whole file and its converted form
+     * in memory. Region files are far smaller in practice; this only keeps unusual files from exhausting the heap.
+     */
+    private static final long MAX_PREPROCESS_SIZE = 64L * 1024 * 1024;
+    private static final int RAW_READ_BUFFER_SIZE = 1024 * 1024;
 
     private SbkWriter() {}
 
@@ -122,8 +131,7 @@ public final class SbkWriter {
             // --- Per-group streaming write with parallel frame compression ---
             for (SbkGroup group : SbkGroup.values()) {
                 SbkSolidBuilder builder = builders.get(group);
-                ByteArrayOutputStream frameBuffer = new ByteArrayOutputStream((int) SbkHeader.DEFAULT_FRAME_SIZE);
-                Deque<PendingFrame> inFlight = new ArrayDeque<>();
+                FrameSink sink = new FrameSink(randomAccessFile, pool, algorithm, level, maxInFlight, group, frameDir);
 
                 if (group == SbkGroup.RAW) {
                     // files that could not be preprocessed by an earlier group were added here
@@ -137,59 +145,51 @@ public final class SbkWriter {
                     // Only reading and preprocessing a file can fail per file. Errors while compressing or writing frames
                     // are not caught here: the frame directory and index would no longer match the data, so they abort
                     // the archive instead of giving later files the wrong contents.
-                    byte[] preprocessed = null;
-                    long originalSize = 0;
-                    long mtimeMs = 0;
-                    int fileChecksum = 0;
-                    try {
-                        byte[] rawBytes = Files.readAllBytes(file);
-                        BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
-                        mtimeMs = attrs.lastModifiedTime().toMillis();
-                        originalSize = rawBytes.length;
-                        fileChecksum = SbkChecksum.xxHash32(rawBytes);
-
+                    if (group == SbkGroup.RAW) {
+                        // streamed into the frames, so a file is never held in memory as a whole, however large it is
+                        SbkWriter.appendRaw(file, archivePathStr, builder, sink, onReadError);
+                    } else {
+                        byte[] preprocessed = null;
+                        long originalSize = 0;
+                        long mtimeMs = 0;
+                        int fileChecksum = 0;
                         try {
-                            preprocessed = SbkWriter.preprocess(group, rawBytes);
-                        } catch (IOException | SbkException e) {
-                            if (group == SbkGroup.RAW) {
-                                throw e;
+                            if (Files.size(file) > MAX_PREPROCESS_SIZE) {
+                                // preprocessing needs the file and its converted form in memory
+                                SimpleBackups.LOGGER.debug("[SBK] Storing {} unmodified, it is too large to preprocess as {}", file, group);
+                                byGroup.get(SbkGroup.RAW).add(file);
+                                continue;
                             }
 
-                            // keep the file as it is instead of losing it or failing the whole backup
-                            if (e instanceof SbkUnconvertibleException) {
-                                // healthy file, e.g. a region file with externally stored chunks: happens on every backup
-                                SimpleBackups.LOGGER.debug("[SBK] Storing {} unmodified, it cannot be preprocessed as {}: {}", file, group, e.getMessage());
-                            } else {
-                                // damaged file or unknown compression type
-                                SimpleBackups.LOGGER.warn("[SBK] Cannot preprocess {} as {}, storing it unmodified instead: {}", file, group, e.getMessage());
-                            }
+                            byte[] rawBytes = Files.readAllBytes(file);
+                            BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
+                            mtimeMs = attrs.lastModifiedTime().toMillis();
+                            originalSize = rawBytes.length;
+                            fileChecksum = SbkChecksum.xxHash32(rawBytes);
 
-                            byGroup.get(SbkGroup.RAW).add(file);
-                            continue;
-                        }
-                    } catch (IOException e) {
-                        // skips the file or aborts the archive, as the caller decides
-                        onReadError.handle(file, e);
-                    }
-
-                    if (preprocessed != null) {
-                        // RAW files are stored as they are, so their stream checksum is the file checksum
-                        int streamChecksum = group == SbkGroup.RAW ? fileChecksum : SbkChecksum.xxHash32(preprocessed);
-                        builder.add(archivePathStr, preprocessed.length, originalSize, mtimeMs, fileChecksum, streamChecksum);
-
-                        int written = 0;
-                        while (written < preprocessed.length) {
-                            int space = (int) (SbkHeader.DEFAULT_FRAME_SIZE - frameBuffer.size());
-                            int toWrite = Math.min(space, preprocessed.length - written);
-                            frameBuffer.write(preprocessed, written, toWrite);
-                            written += toWrite;
-
-                            if (frameBuffer.size() >= SbkHeader.DEFAULT_FRAME_SIZE) {
-                                SbkWriter.submitFrame(frameBuffer, pool, algorithm, level, inFlight);
-                                if (inFlight.size() >= maxInFlight) {
-                                    SbkWriter.drainOldest(randomAccessFile, inFlight, group, frameDir);
+                            try {
+                                preprocessed = SbkWriter.preprocess(group, rawBytes);
+                            } catch (IOException | SbkException e) {
+                                // keep the file as it is instead of losing it or failing the whole backup
+                                if (e instanceof SbkUnconvertibleException) {
+                                    // healthy file, e.g. a region file with externally stored chunks: happens on every backup
+                                    SimpleBackups.LOGGER.debug("[SBK] Storing {} unmodified, it cannot be preprocessed as {}: {}", file, group, e.getMessage());
+                                } else {
+                                    // damaged file or unknown compression type
+                                    SimpleBackups.LOGGER.warn("[SBK] Cannot preprocess {} as {}, storing it unmodified instead: {}", file, group, e.getMessage());
                                 }
+
+                                byGroup.get(SbkGroup.RAW).add(file);
+                                continue;
                             }
+                        } catch (IOException e) {
+                            // skips the file or aborts the archive, as the caller decides
+                            onReadError.handle(file, e);
+                        }
+
+                        if (preprocessed != null) {
+                            builder.add(archivePathStr, preprocessed.length, originalSize, mtimeMs, fileChecksum, SbkChecksum.xxHash32(preprocessed));
+                            sink.write(preprocessed, 0, preprocessed.length);
                         }
                     }
 
@@ -197,11 +197,7 @@ public final class SbkWriter {
                     progress.onFile(completed[0], totalFiles, archivePathStr);
                 }
 
-                if (frameBuffer.size() > 0) {
-                    SbkWriter.submitFrame(frameBuffer, pool, algorithm, level, inFlight);
-                }
-
-                SbkWriter.drainAll(randomAccessFile, inFlight, group, frameDir);
+                sink.finish();
             }
 
             // --- Write frame directory ---
@@ -272,6 +268,121 @@ public final class SbkWriter {
         return preferred;
     }
 
+    /**
+     * Streams a file into the RAW group without holding it in memory. A read error after part of the file was
+     * written leaves those bytes in the stream without an index entry; they are skipped, not given to the next file.
+     */
+    private static void appendRaw(Path file, String archivePath, SbkSolidBuilder builder, FrameSink sink, SbkReadErrorHandler onReadError) throws IOException {
+        InputStream in;
+        try {
+            in = Files.newInputStream(file);
+        } catch (IOException e) {
+            onReadError.handle(file, e);
+            return;
+        }
+
+        SbkChecksum.Hasher hasher = new SbkChecksum.Hasher();
+        byte[] buffer = new byte[RAW_READ_BUFFER_SIZE];
+        long size = 0;
+        IOException readError = null;
+        try {
+            while (true) {
+                int read;
+                try {
+                    read = in.read(buffer);
+                } catch (IOException e) {
+                    readError = e;
+                    break;
+                }
+
+                if (read == -1) {
+                    break;
+                }
+
+                hasher.update(buffer, 0, read);
+                size += read;
+                // not inside the catch above: frame errors abort the archive
+                sink.write(buffer, 0, read);
+            }
+        } finally {
+            try {
+                in.close();
+            } catch (IOException ignored) {
+                // everything needed has been read or the archive is aborted anyway
+            }
+        }
+
+        long mtimeMs = 0;
+        if (readError == null) {
+            try {
+                mtimeMs = Files.getLastModifiedTime(file).toMillis();
+            } catch (IOException e) {
+                readError = e;
+            }
+        }
+
+        if (readError != null) {
+            builder.skip(size);
+            onReadError.handle(file, readError);
+            return;
+        }
+
+        // stored unmodified, so the stream checksum is the file checksum
+        int checksum = hasher.digest();
+        builder.add(archivePath, size, size, mtimeMs, checksum, checksum);
+    }
+
+    /**
+     * Cuts the solid stream of one group into frames, compresses them in parallel and writes them in order.
+     */
+    private static final class FrameSink {
+
+        private final RandomAccessFile raf;
+        private final ExecutorService pool;
+        private final SbkAlgorithm algorithm;
+        private final int level;
+        private final int maxInFlight;
+        private final SbkGroup group;
+        private final SbkFrameDir frameDir;
+        private final ByteArrayOutputStream frameBuffer = new ByteArrayOutputStream((int) SbkHeader.DEFAULT_FRAME_SIZE);
+        private final Deque<PendingFrame> inFlight = new ArrayDeque<>();
+
+        private FrameSink(RandomAccessFile raf, ExecutorService pool, SbkAlgorithm algorithm, int level, int maxInFlight, SbkGroup group, SbkFrameDir frameDir) {
+            this.raf = raf;
+            this.pool = pool;
+            this.algorithm = algorithm;
+            this.level = level;
+            this.maxInFlight = maxInFlight;
+            this.group = group;
+            this.frameDir = frameDir;
+        }
+
+        void write(byte[] data, int offset, int length) throws IOException {
+            int written = 0;
+            while (written < length) {
+                int space = (int) (SbkHeader.DEFAULT_FRAME_SIZE - this.frameBuffer.size());
+                int toWrite = Math.min(space, length - written);
+                this.frameBuffer.write(data, offset + written, toWrite);
+                written += toWrite;
+
+                if (this.frameBuffer.size() >= SbkHeader.DEFAULT_FRAME_SIZE) {
+                    SbkWriter.submitFrame(this.frameBuffer, this.pool, this.algorithm, this.level, this.inFlight);
+                    if (this.inFlight.size() >= this.maxInFlight) {
+                        SbkWriter.drainOldest(this.raf, this.inFlight, this.group, this.frameDir);
+                    }
+                }
+            }
+        }
+
+        void finish() throws IOException {
+            if (this.frameBuffer.size() > 0) {
+                SbkWriter.submitFrame(this.frameBuffer, this.pool, this.algorithm, this.level, this.inFlight);
+            }
+
+            SbkWriter.drainAll(this.raf, this.inFlight, this.group, this.frameDir);
+        }
+    }
+
     private static void submitFrame(ByteArrayOutputStream frameBuffer, ExecutorService pool, SbkAlgorithm algorithm, int level, Deque<PendingFrame> inFlight) {
         byte[] raw = frameBuffer.toByteArray();
         int rawSize = raw.length;
@@ -319,7 +430,7 @@ public final class SbkWriter {
             case MCA -> McapProcessor.toMcap(bytes);
             case NBT -> SbkWriter.stripGzip(bytes);
             case JSON -> SbkWriter.minifyJson(bytes);
-            case RAW -> bytes;
+            case RAW -> throw new IllegalArgumentException("RAW files are streamed, not preprocessed");
         };
     }
 
