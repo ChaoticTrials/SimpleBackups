@@ -1,9 +1,12 @@
 package de.melanx.simplebackups.sbk;
 
 import java.io.*;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.util.*;
 import java.util.zip.GZIPOutputStream;
@@ -101,52 +104,32 @@ public final class SbkReader {
                     continue;
                 }
 
-                Set<Long> requiredKeys = SbkFrameExtractor.requiredFrames(entry, frameSize);
-                for (long key : requiredKeys) {
-                    if (!frameCache.containsKey(key)) {
-                        int groupId = (int) (key >>> 32);
-                        long frameIndex = key & 0xFFFFFFFFL;
-                        SbkGroup group = SbkGroup.fromId(groupId);
-                        if (group == null) throw new SbkException("Unknown group id: " + groupId);
-
-                        List<SbkFrameEntry> gFrames = frameDir.framesFor(group);
-                        if (frameIndex >= gFrames.size()) {
-                            throw new SbkException("Frame index " + frameIndex
-                                    + " out of range for group " + group
-                                    + " (size=" + gFrames.size() + ")");
-                        }
-                        SbkFrameEntry fe = gFrames.get((int) frameIndex);
-
-                        raf.seek(fe.frameOffset());
-                        byte[] compData = new byte[fe.compressedSize()];
-                        raf.readFully(compData);
-
-                        int actualChecksum = SbkChecksum.xxHash32(compData);
-                        if (actualChecksum != fe.checksum()) {
-                            throw new SbkException("Frame checksum mismatch for group "
-                                    + group + " frame " + frameIndex);
-                        }
-
-                        byte[] decompressed = SbkFrameCompressor.decompress(
-                                compData, header.algorithm, fe.rawSize());
-                        frameCache.put(key, decompressed);
-                    }
-                }
-
-                byte[] preprocessed = SbkFrameExtractor.slice(frameCache, entry, frameSize);
-                if (entry.group() != SbkGroup.RAW && header.formatVersion >= 2) {
-                    // converted files differ from the original, so check the stored stream instead
-                    SbkReader.checkStream(entry, preprocessed);
-                }
-
-                byte[] fileBytes = SbkReader.postprocess(entry.group(), preprocessed, header.formatVersion);
-                if (entry.group() == SbkGroup.RAW) {
-                    SbkReader.checkUnmodified(entry, fileBytes);
-                }
-
                 Path outFile = SbkReader.resolveEntryPath(outputDir, entry.path());
                 Files.createDirectories(outFile.getParent());
-                Files.write(outFile, fileBytes);
+                if (entry.group() == SbkGroup.RAW && entry.streamRawSize() > frameSize) {
+                    // large unmodified files are written frame by frame instead of being assembled in memory
+                    SbkReader.streamRawEntry(raf, header, frameDir, frameCache, entry, outFile);
+                } else {
+                    for (long key : SbkFrameExtractor.requiredFrames(entry, frameSize)) {
+                        if (!frameCache.containsKey(key)) {
+                            frameCache.put(key, SbkReader.loadFrame(raf, header, frameDir, key));
+                        }
+                    }
+
+                    byte[] preprocessed = SbkFrameExtractor.slice(frameCache, entry, frameSize);
+                    if (entry.group() != SbkGroup.RAW && header.formatVersion >= 2) {
+                        // converted files differ from the original, so check the stored stream instead
+                        SbkReader.checkStream(entry, preprocessed);
+                    }
+
+                    byte[] fileBytes = SbkReader.postprocess(entry.group(), preprocessed, header.formatVersion);
+                    if (entry.group() == SbkGroup.RAW) {
+                        SbkReader.checkUnmodified(entry, fileBytes);
+                    }
+
+                    Files.write(outFile, fileBytes);
+                }
+
                 Files.setLastModifiedTime(outFile, FileTime.fromMillis(entry.mtimeMs()));
 
                 extracted++;
@@ -210,6 +193,101 @@ public final class SbkReader {
     private static void checkUnmodified(SbkIndexEntry entry, byte[] fileBytes) {
         if (fileBytes.length != entry.originalSize() || SbkChecksum.xxHash32(fileBytes) != entry.fileChecksum()) {
             throw new SbkException("Checksum mismatch for " + entry.path());
+        }
+    }
+
+    /**
+     * Reads, verifies and decompresses one frame. Frame key encoding: {@code (groupId << 32) | frameIndex}.
+     */
+    private static byte[] loadFrame(RandomAccessFile raf, SbkHeader header, SbkFrameDir frameDir, long key) throws IOException {
+        int groupId = (int) (key >>> 32);
+        long frameIndex = key & 0xFFFFFFFFL;
+        SbkGroup group = SbkGroup.fromId(groupId);
+        if (group == null) throw new SbkException("Unknown group id: " + groupId);
+
+        List<SbkFrameEntry> gFrames = frameDir.framesFor(group);
+        if (frameIndex >= gFrames.size()) {
+            throw new SbkException("Frame index " + frameIndex
+                    + " out of range for group " + group
+                    + " (size=" + gFrames.size() + ")");
+        }
+        SbkFrameEntry fe = gFrames.get((int) frameIndex);
+
+        raf.seek(fe.frameOffset());
+        byte[] compData = new byte[fe.compressedSize()];
+        raf.readFully(compData);
+
+        int actualChecksum = SbkChecksum.xxHash32(compData);
+        if (actualChecksum != fe.checksum()) {
+            throw new SbkException("Frame checksum mismatch for group "
+                    + group + " frame " + frameIndex);
+        }
+
+        return SbkFrameCompressor.decompress(compData, header.algorithm, fe.rawSize());
+    }
+
+    /**
+     * Writes a RAW entry frame by frame into a temporary file next to {@code outFile}, so only one frame is in
+     * memory at a time. The file is moved into place only when its size and checksum match; otherwise it is deleted
+     * and {@code outFile} stays as it was. Frames are not added to the cache: only the first and last one can be
+     * shared with another entry, which then decompresses it again.
+     */
+    private static void streamRawEntry(RandomAccessFile raf, SbkHeader header, SbkFrameDir frameDir, Map<Long, byte[]> frameCache, SbkIndexEntry entry, Path outFile) throws IOException {
+        long frameSize = header.frameSizeBytes;
+        long entryStart = entry.streamOffset();
+        long entryEnd = entryStart + entry.streamRawSize();
+
+        // unique name, so it cannot clash with a file of the archive
+        Path part = outFile.resolveSibling(".sbk-" + UUID.randomUUID() + ".part");
+        try {
+            SbkChecksum.Hasher hasher = new SbkChecksum.Hasher();
+            long written = 0;
+            try (OutputStream out = Files.newOutputStream(part, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                for (long f = entryStart / frameSize; f <= (entryEnd - 1) / frameSize; f++) {
+                    long key = ((long) entry.group().id << 32) | f;
+                    byte[] frame = frameCache.get(key);
+                    if (frame == null) {
+                        frame = SbkReader.loadFrame(raf, header, frameDir, key);
+                    }
+
+                    long frameStart = f * frameSize;
+                    long readStart = Math.max(entryStart, frameStart);
+                    long readEnd = Math.min(entryEnd, frameStart + frame.length);
+                    if (readStart >= readEnd) {
+                        continue;
+                    }
+
+                    int offset = (int) (readStart - frameStart);
+                    int length = (int) (readEnd - readStart);
+                    hasher.update(frame, offset, length);
+                    out.write(frame, offset, length);
+                    written += length;
+                }
+            }
+
+            if (written != entry.streamRawSize()) {
+                throw new SbkException("Failed to slice entry " + entry.path() + ": expected "
+                        + entry.streamRawSize() + " bytes but got " + written);
+            }
+
+            if (written != entry.originalSize() || hasher.digest() != entry.fileChecksum()) {
+                throw new SbkException("Checksum mismatch for " + entry.path());
+            }
+
+            try {
+                Files.move(part, outFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(part, outFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (Throwable t) {
+            // a failed cleanup must not hide the reason, e.g. a checksum mismatch
+            try {
+                Files.deleteIfExists(part);
+            } catch (IOException e) {
+                t.addSuppressed(e);
+            }
+
+            throw t;
         }
     }
 
