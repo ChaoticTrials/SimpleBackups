@@ -36,6 +36,11 @@ public final class McapProcessor {
     private static final int SECTOR_SIZE = 4096;
     // Set on the compression type of a chunk whose data lives in an external .mcc file
     private static final int EXTERNAL_CHUNK_FLAG = 128;
+    // The location table stores the sector count in 8 bits
+    private static final int MAX_SECTORS_PER_CHUNK = 255;
+    // Deflate expands incompressible data by well below 0.1%, so chunks smaller than this
+    // always fit into MAX_SECTORS_PER_CHUNK after recompression and need no trial compression
+    private static final int RECOMPRESSION_SAFE_SIZE = 1_000_000;
 
     private McapProcessor() {}
 
@@ -87,6 +92,7 @@ public final class McapProcessor {
             int compressionType = chunkStream.readUnsignedByte();
             byte[] compressedNbt = chunkStream.readNBytes(length - 1);
             byte[] rawNbt = McapProcessor.decompress(compressionType, compressedNbt);
+            McapProcessor.checkFitsInRegion(rawNbt, loc.x(), loc.z());
 
             entries.add(new ChunkEntry(loc.x(), loc.z(), rawNbt));
         }
@@ -148,6 +154,12 @@ public final class McapProcessor {
         List<CompressedChunk> compressed = new ArrayList<>(chunks.size());
         for (ChunkData chunk : chunks) {
             byte[] zlibData = McapProcessor.zlibCompress(chunk.rawNbt(), 6);
+            if (McapProcessor.sectorsFor(zlibData.length) > MAX_SECTORS_PER_CHUNK) {
+                // Archives written before chunks were size-checked, or a zlib build that compresses slightly
+                // worse than the one used at backup time, may still fit with the best compression level
+                zlibData = McapProcessor.zlibCompress(chunk.rawNbt(), Deflater.BEST_COMPRESSION);
+            }
+
             compressed.add(new CompressedChunk(chunk.x(), chunk.z(), zlibData));
         }
 
@@ -164,8 +176,10 @@ public final class McapProcessor {
             byte[] zlibData = cc.zlibData();
             // chunk data: length(4 BE) + compression_type(1) + compressed_bytes
             int dataLength = 1 + zlibData.length; // compression_type + data
-            int totalBytes = 4 + dataLength;
-            int sectorCount = (totalBytes + SECTOR_SIZE - 1) / SECTOR_SIZE;
+            int sectorCount = McapProcessor.sectorsFor(zlibData.length);
+            if (sectorCount > MAX_SECTORS_PER_CHUNK) {
+                throw new SbkException("Chunk " + cc.x() + "," + cc.z() + " needs " + sectorCount + " sectors, which does not fit into a region file");
+            }
 
             // write chunk: 4-byte BE length + 1-byte type + data + padding to sector boundary
             chunkDataOut.writeInt(dataLength); // BE length (includes type byte)
@@ -197,6 +211,29 @@ public final class McapProcessor {
         mcaOut.flush();
 
         return mcaOutputStream.toByteArray();
+    }
+
+    /**
+     * Restoring recompresses every chunk with zlib. A chunk that would then need more sectors than a region file
+     * can address cannot be restored (vanilla would store it in an external .mcc file), so refuse it here and
+     * let the caller store the region file unmodified. This checks the level restoring uses first; restoring
+     * falls back to the best level, which leaves a margin for a zlib build that compresses slightly worse.
+     */
+    private static void checkFitsInRegion(byte[] rawNbt, int x, int z) throws IOException {
+        if (rawNbt.length <= RECOMPRESSION_SAFE_SIZE) {
+            return;
+        }
+
+        if (McapProcessor.sectorsFor(McapProcessor.zlibCompress(rawNbt, 6).length) > MAX_SECTORS_PER_CHUNK) {
+            throw new SbkUnconvertibleException("chunk " + x + "," + z + " is too large to be stored inside a region file after recompression");
+        }
+    }
+
+    /**
+     * Sectors a chunk occupies in a region file: 4-byte length + 1-byte compression type + data, padded.
+     */
+    private static int sectorsFor(int compressedLength) {
+        return (4 + 1 + compressedLength + SECTOR_SIZE - 1) / SECTOR_SIZE;
     }
 
     private static byte[] decompress(int compressionType, byte[] data) throws IOException {
