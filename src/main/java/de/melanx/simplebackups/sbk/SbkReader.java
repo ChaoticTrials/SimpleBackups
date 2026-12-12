@@ -2,6 +2,7 @@ package de.melanx.simplebackups.sbk;
 
 import java.io.*;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.*;
@@ -79,6 +80,13 @@ public final class SbkReader {
                     header.indexCompressedSize,
                     header.indexChecksum);
 
+            // Validate every target path before writing anything, so a malicious archive cannot partially extract
+            for (SbkIndexEntry entry : entries) {
+                if (toExtract.contains(entry.path())) {
+                    SbkReader.resolveEntryPath(outputDir, entry.path());
+                }
+            }
+
             long frameSize = header.frameSizeBytes;
             int total = toExtract.size();
 
@@ -126,7 +134,7 @@ public final class SbkReader {
                 byte[] preprocessed = SbkFrameExtractor.slice(frameCache, entry, frameSize);
                 byte[] fileBytes = SbkReader.postprocess(entry.group(), preprocessed);
 
-                Path outFile = outputDir.resolve(entry.path());
+                Path outFile = SbkReader.resolveEntryPath(outputDir, entry.path());
                 Files.createDirectories(outFile.getParent());
                 Files.write(outFile, fileBytes);
                 Files.setLastModifiedTime(outFile, FileTime.fromMillis(entry.mtimeMs()));
@@ -155,6 +163,31 @@ public final class SbkReader {
         info.entries().forEach(entry -> toExtract.add(entry.path()));
 
         return SbkReader.extract(archivePath, outputDir, toExtract, progress);
+    }
+
+    /**
+     * Resolves an archive entry path against {@code outputDir}.
+     *
+     * @throws SbkException if the path is empty, absolute, or would end up outside of {@code outputDir}
+     */
+    static Path resolveEntryPath(Path outputDir, String entryPath) {
+        Path base = outputDir.toAbsolutePath().normalize();
+        Path resolved;
+        try {
+            if (entryPath.isEmpty() || Path.of(entryPath).isAbsolute() || entryPath.startsWith("/") || entryPath.startsWith("\\")) {
+                throw new SbkException("Illegal path in archive: " + entryPath);
+            }
+
+            resolved = base.resolve(entryPath).normalize();
+        } catch (InvalidPathException e) {
+            throw new SbkException("Illegal path in archive: " + entryPath, e);
+        }
+
+        if (!resolved.startsWith(base) || resolved.equals(base)) {
+            throw new SbkException("Illegal path in archive: " + entryPath);
+        }
+
+        return resolved;
     }
 
     private static void evictUnneededFrames(Map<Long, byte[]> frameCache, List<SbkIndexEntry> entries, int currentIndex, long frameSize) {
