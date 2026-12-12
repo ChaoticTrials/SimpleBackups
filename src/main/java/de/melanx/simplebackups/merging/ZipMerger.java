@@ -5,7 +5,6 @@ import de.melanx.simplebackups.BackupChain;
 import de.melanx.simplebackups.compression.CompressionBase;
 import net.minecraft.commands.CommandSourceStack;
 
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
@@ -25,16 +24,20 @@ public class ZipMerger extends MergerBase {
 
     @Override
     protected void mergeFiles(Function<Exception, IllegalStateException> onError) {
-        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(this.mergedBackupPath().toFile()))) {
-            Map<String, Path> dataFiles = new HashMap<>();
+        try {
+            this.writeMergedBackup(out -> {
+                try (ZipOutputStream zos = new ZipOutputStream(out)) {
+                    Map<String, Path> dataFiles = new HashMap<>();
 
-            // Walk the file tree of the output path
-            for (Path backupSource : this.getArchiveFiles()) {
-                this.processFile(backupSource, dataFiles);
-            }
+                    // Walk the file tree of the output path
+                    for (Path backupSource : this.getArchiveFiles()) {
+                        this.processFile(backupSource, dataFiles);
+                    }
 
-            // Write the merged zip file
-            this.writeMergedZipFile(zos, dataFiles);
+                    // Write the merged zip file
+                    this.writeMergedZipFile(zos, dataFiles);
+                }
+            });
         } catch (IOException e) {
             throw new IllegalStateException("Error while processing backups", e);
         }
