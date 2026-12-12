@@ -1,11 +1,9 @@
 package de.melanx.simplebackups.sbk;
 
-import com.google.gson.JsonParser;
 import de.melanx.simplebackups.SimpleBackups;
 import de.melanx.simplebackups.ToolsLoader;
 
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -28,9 +26,9 @@ import java.util.zip.GZIPInputStream;
  * <ol>
  *   <li>Classify each file by extension into its {@link SbkGroup}.</li>
  *   <li>Sort within each group by relative path (deterministic output).</li>
- *   <li>Preprocess: MCA → MCAP, NBT → raw NBT, JSON → compact JSON. Files that cannot be converted, or are too
- *       large to convert in memory, are stored as RAW instead. RAW files are streamed verbatim and never held in
- *       memory as a whole.</li>
+ *   <li>Preprocess: MCA → MCAP, NBT → raw NBT, JSON → whitespace between tokens removed (strict JSON only).
+ *       Files that cannot be converted, or are too large to convert in memory, are stored as RAW instead. RAW
+ *       files are streamed verbatim and never held in memory as a whole.</li>
  *   <li>Stream preprocessed bytes into a per-group frame buffer (≤ 16 MiB).
  *       Full frames are submitted to a thread pool for parallel compression while
  *       the main thread continues preprocessing. Compressed frames are written in
@@ -437,7 +435,7 @@ public final class SbkWriter {
         return switch(group) {
             case MCA -> McapProcessor.toMcap(bytes);
             case NBT -> SbkWriter.stripGzip(bytes);
-            case JSON -> SbkWriter.minifyJson(bytes);
+            case JSON -> JsonMinifier.minify(bytes);
             case RAW -> throw new IllegalArgumentException("RAW files are streamed, not preprocessed");
         };
     }
@@ -483,14 +481,5 @@ public final class SbkWriter {
 
     static SbkUnconvertibleException tooLargeUnpacked() {
         return new SbkUnconvertibleException("it unpacks to more than " + (MAX_UNPACKED_SIZE >> 20) + " MiB");
-    }
-
-    private static byte[] minifyJson(byte[] bytes) {
-        try {
-            String json = new String(bytes, StandardCharsets.UTF_8);
-            return JsonParser.parseString(json).toString().getBytes(StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return bytes;
-        }
     }
 }
