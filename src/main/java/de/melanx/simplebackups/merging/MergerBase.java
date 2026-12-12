@@ -26,6 +26,7 @@ public abstract class MergerBase {
     protected final BackupChain chain;
     protected final CommandContext<CommandSourceStack> commandContext;
     private final List<Path> archiveFiles = new ArrayList<>();
+    private Path mergedBackupPath;
 
     public MergerBase(BackupChain chain, CommandContext<CommandSourceStack> commandContext) {
         this.chain = chain;
@@ -46,8 +47,22 @@ public abstract class MergerBase {
         return ImmutableList.copyOf(this.archiveFiles);
     }
 
+    /**
+     * @return the directory the merged archive is written to
+     */
+    protected Path outputDirectory() {
+        return MergerBase.mainBackupsDir();
+    }
+
+    /**
+     * The path is only generated once, so the file that is written and the path that is reported are the same.
+     */
     protected Path mergedBackupPath() {
-        return MergerBase.mainBackupsDir().resolve("merged_backup-" + UUID.randomUUID() + this.chain.getFormat().getExtension());
+        if (this.mergedBackupPath == null) {
+            this.mergedBackupPath = this.outputDirectory().resolve("merged_backup-" + UUID.randomUUID() + this.chain.getFormat().getExtension());
+        }
+
+        return this.mergedBackupPath;
     }
 
     protected static Path mainBackupsDir() {
@@ -90,7 +105,7 @@ public abstract class MergerBase {
 
         @Override
         public void run() {
-            Path mainBackupsDir = MergerBase.mainBackupsDir();
+            Path mainBackupsDir = MergerBase.this.outputDirectory();
             Path mergedBackupPath = MergerBase.this.mergedBackupPath();
             try {
                 MergerBase.this.mergeFiles(e -> new IllegalStateException("Error while processing backups", e));
