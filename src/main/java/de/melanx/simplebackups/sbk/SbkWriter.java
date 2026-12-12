@@ -4,10 +4,15 @@ import de.melanx.simplebackups.SimpleBackups;
 import de.melanx.simplebackups.ToolsLoader;
 
 import java.io.*;
+import java.nio.channels.FileChannel;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -58,6 +63,10 @@ public final class SbkWriter {
      */
     static final int MAX_UNPACKED_SIZE = 128 * 1024 * 1024;
     private static final int RAW_READ_BUFFER_SIZE = 1024 * 1024;
+    /** Appended to the name of an archive while it is written; see {@link #partFile}. */
+    public static final String PART_SUFFIX = ".part";
+    /** The part files of the archives being written right now, see {@link #isBeingWritten}. */
+    private static final Set<Path> WRITING = ConcurrentHashMap.newKeySet();
 
     private SbkWriter() {}
 
@@ -69,7 +78,8 @@ public final class SbkWriter {
      * @param sourceDir  root directory; used to compute relative paths
      * @param files      pre-filtered list of absolute file paths to the archive
      * @param levelName  world name path, prepended to relative paths in the index
-     * @param outputFile target {@code .sbk} file; created or overwritten
+     * @param outputFile target {@code .sbk} file; created or overwritten. The archive is written to
+     *                   {@code <outputFile>.part} and only renamed to this name once it is complete and on disk.
      * @param options     compression parameters
      * @param onReadError decides whether a file that cannot be read is left out or aborts the archive
      * @param progress    progress callback
@@ -82,15 +92,30 @@ public final class SbkWriter {
         int nThreads = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
         int maxInFlight = nThreads * 2;
 
+        // The header is only valid at the very end. Until then the archive has a name that is no backup, so a crash
+        // or power loss cannot leave a file behind that looks like one.
+        Path partFile = SbkWriter.partFile(outputFile);
+        Path writingKey = partFile.toAbsolutePath().normalize();
+        if (!SbkWriter.WRITING.add(writingKey)) {
+            throw new IOException("Archive " + outputFile + " is already being written");
+        }
+
         ExecutorService pool = Executors.newFixedThreadPool(nThreads);
         try {
-            return SbkWriter.doCompress(sourceDir, files, levelName, outputFile, algorithm, level, maxInFlight, pool, onReadError, progress);
+            long written = SbkWriter.doCompress(sourceDir, files, levelName, partFile, algorithm, level, maxInFlight, pool, onReadError, progress);
+            try {
+                Files.move(partFile, outputFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(partFile, outputFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+
+            SbkWriter.syncDirectory(outputFile.toAbsolutePath().getParent());
+            return written;
         } catch (Throwable t) {
             // frames still waiting to be compressed are no longer needed
             pool.shutdownNow();
-            // an aborted archive must not stay behind under its final name, where it would look like a backup
             try {
-                Files.deleteIfExists(outputFile);
+                Files.deleteIfExists(partFile);
             } catch (IOException e) {
                 t.addSuppressed(e);
             }
@@ -98,10 +123,43 @@ public final class SbkWriter {
             throw t;
         } finally {
             pool.shutdown();
+            SbkWriter.WRITING.remove(writingKey);
         }
     }
 
-    private static long doCompress(Path sourceDir, List<Path> files, Path levelName, Path outputFile, SbkAlgorithm algorithm, int level, int maxInFlight, ExecutorService pool, SbkReadErrorHandler onReadError, SbkProgress progress) throws IOException {
+    /**
+     * The name an archive has while it is written. Files with this name are never complete backups and can be deleted
+     * when nothing is being written, see {@link #PART_SUFFIX}.
+     */
+    public static Path partFile(Path outputFile) {
+        return outputFile.resolveSibling(outputFile.getFileName() + PART_SUFFIX);
+    }
+
+    /**
+     * Whether this process is writing an archive under this part file name right now. A part file that is not being
+     * written was left behind by a crash and can be deleted.
+     */
+    public static boolean isBeingWritten(Path partFile) {
+        return SbkWriter.WRITING.contains(partFile.toAbsolutePath().normalize());
+    }
+
+    /**
+     * Makes the rename durable. Only possible where directories can be opened, which excludes Windows; there the
+     * rename is still atomic, but may be lost on power loss.
+     */
+    private static void syncDirectory(Path dir) {
+        if (dir == null) {
+            return;
+        }
+
+        try (FileChannel channel = FileChannel.open(dir, StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException ignored) {
+            // not supported on this platform
+        }
+    }
+
+    private static long doCompress(Path sourceDir, List<Path> files, Path levelName, Path partFile, SbkAlgorithm algorithm, int level, int maxInFlight, ExecutorService pool, SbkReadErrorHandler onReadError, SbkProgress progress) throws IOException {
         // --- Classify + sort ---
         Map<SbkGroup, List<Path>> byGroup = new EnumMap<>(SbkGroup.class);
         for (SbkGroup g : SbkGroup.values()) byGroup.put(g, new ArrayList<>());
@@ -125,8 +183,9 @@ public final class SbkWriter {
         SbkFrameDir frameDir = new SbkFrameDir();
         long writtenFiles = 0;
 
-        Files.deleteIfExists(outputFile);
-        try (RandomAccessFile randomAccessFile = new RandomAccessFile(outputFile.toFile(), "rw")) {
+        // a leftover of an earlier attempt that did not finish
+        Files.deleteIfExists(partFile);
+        try (RandomAccessFile randomAccessFile = new RandomAccessFile(partFile.toFile(), "rw")) {
 
             // Write placeholder header
             randomAccessFile.write(new byte[SbkHeader.DISK_SIZE]);
@@ -238,6 +297,8 @@ public final class SbkWriter {
             ByteArrayOutputStream headerOutputStream = new ByteArrayOutputStream(SbkHeader.DISK_SIZE);
             finalHeader.write(headerOutputStream);
             randomAccessFile.write(headerOutputStream.toByteArray());
+            // on disk before it is renamed to its final name, so the rename never points at missing data
+            randomAccessFile.getFD().sync();
         }
 
         return writtenFiles;

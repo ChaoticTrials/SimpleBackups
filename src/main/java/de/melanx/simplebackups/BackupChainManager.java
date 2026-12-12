@@ -2,13 +2,16 @@ package de.melanx.simplebackups;
 
 import de.melanx.simplebackups.compression.CompressionBase;
 import de.melanx.simplebackups.config.LocalConfig;
+import de.melanx.simplebackups.sbk.SbkWriter;
 
 import javax.annotation.Nullable;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
+import java.util.stream.Stream;
 
 public class BackupChainManager {
 
@@ -23,9 +26,38 @@ public class BackupChainManager {
     public static BackupChainManager get(String levelId) {
         return INSTANCES.computeIfAbsent(levelId, str -> {
             BackupChainManager manager = new BackupChainManager(str);
+            manager.deleteUnfinishedArchives();
             manager.reloadAllChains();
             return manager;
         });
+    }
+
+    /**
+     * SBK archives are written under a temporary name and renamed when complete. Files that still have that name were
+     * left behind when the server stopped while writing them, and are never complete backups. Archives that are being
+     * written right now are kept: a backup of another world can still be running, and with {@code createSubDirs}
+     * disabled all worlds share one output folder.
+     */
+    private void deleteUnfinishedArchives() {
+        Path outputPath = LocalConfig.getOutputPath(this.levelId);
+        if (!Files.isDirectory(outputPath)) {
+            return;
+        }
+
+        String suffix = CompressionBase.BackupFormat.SBK.getExtension() + SbkWriter.PART_SUFFIX;
+        try (Stream<Path> stream = Files.walk(outputPath)) {
+            stream.filter(path -> path.getFileName().toString().endsWith(suffix) && Files.isRegularFile(path) && !SbkWriter.isBeingWritten(path)).forEach(path -> {
+                try {
+                    Files.delete(path);
+                    SimpleBackups.LOGGER.warn("Deleted unfinished backup file \"{}\", left behind when the server stopped while writing it", path);
+                } catch (IOException e) {
+                    SimpleBackups.LOGGER.warn("Failed to delete unfinished backup file \"{}\"", path, e);
+                }
+            });
+        } catch (IOException | UncheckedIOException e) {
+            // e.g. a folder removed while walking; nothing depends on the cleanup
+            SimpleBackups.LOGGER.warn("Failed to look for unfinished backup files in \"{}\"", outputPath, e);
+        }
     }
 
     public void addChain(BackupChain chain) {
