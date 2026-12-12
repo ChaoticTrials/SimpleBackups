@@ -7,6 +7,7 @@ import java.io.*;
 import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -128,6 +129,82 @@ public final class SbkWriter {
     }
 
     /**
+     * Joins the path components with {@code /}, the separator of archive paths. Replacing {@code \\} in the whole path
+     * instead would turn a Linux or macOS file named {@code a\\b} into a directory {@code a} with a file {@code b}.
+     * The level name is the archive's own prefix, not a stored file name; a backslash in it stays a separator, as it
+     * always was.
+     *
+     * @return the archive path, or {@code null} if a file name cannot be stored, see {@link #unsupportedName}
+     */
+    static String archivePath(Path levelName, Path relative) {
+        if (SbkWriter.unsupportedName(relative) != null) {
+            return null;
+        }
+
+        StringJoiner joiner = new StringJoiner("/");
+        for (Path component : levelName) {
+            String name = component.toString();
+            if (!name.isEmpty()) {
+                joiner.add(name.replace('\\', '/'));
+            }
+        }
+
+        for (Path component : relative) {
+            joiner.add(component.toString());
+        }
+
+        return joiner.toString();
+    }
+
+    /**
+     * Index paths must restore to the original file and be unique, so two kinds of names are left out:
+     * <ul>
+     *     <li>names containing a backslash: readers refuse those, as they could be taken for a separator on Windows</li>
+     *     <li>names that Java cannot decode with the file name encoding of the process: on Linux a name is any sequence
+     *     of bytes, and Java replaces what it cannot decode with U+FFFD. Stored like that, the file would be
+     *     restored under another name, and two such names could become the same path. This affects names that are not
+     *     valid UTF-8, and every non-ASCII name when Java runs in the C or POSIX locale.</li>
+     * </ul>
+     *
+     * @return why the file cannot be stored, or {@code null} if it can
+     */
+    static String unsupportedName(Path relative) {
+        for (Path component : relative) {
+            String name = component.toString();
+            if (name.indexOf('\\') >= 0) {
+                return "File names containing a backslash cannot be stored in SBK archives";
+            }
+
+            if (!SbkWriter.decodesFaithfully(component, name)) {
+                String encoding = System.getProperty("sun.jnu.encoding", "unknown");
+                return "File names that cannot be decoded with the file name encoding of this Java process (" + encoding
+                        + ") cannot be stored in SBK archives"
+                        + (encoding.equalsIgnoreCase("UTF-8") ? "" : "; start Java with a UTF-8 locale, such as LANG=C.UTF-8, to back them up");
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Decoding replaces only with U+FFFD. A name that contains it can still be genuine, so it is encoded back: a path
+     * keeps the bytes of the name it was read from, and one made from the decoded name holds the same bytes only if
+     * nothing was replaced. Not done for every name, as macOS changes the Unicode normalization when encoding.
+     */
+    private static boolean decodesFaithfully(Path component, String name) {
+        if (name.indexOf('\uFFFD') < 0) {
+            return true;
+        }
+
+        try {
+            return component.getFileSystem().getPath(name).equals(component);
+        } catch (InvalidPathException e) {
+            // the replacement character cannot be encoded back, e.g. in the C locale
+            return false;
+        }
+    }
+
+    /**
      * The name an archive has while it is written. Files with this name are never complete backups and can be deleted
      * when nothing is being written, see {@link #PART_SUFFIX}.
      */
@@ -163,7 +240,16 @@ public final class SbkWriter {
         // --- Classify + sort ---
         Map<SbkGroup, List<Path>> byGroup = new EnumMap<>(SbkGroup.class);
         for (SbkGroup g : SbkGroup.values()) byGroup.put(g, new ArrayList<>());
+        int unsupported = 0;
         for (Path file : files) {
+            String unsupportedName = SbkWriter.unsupportedName(sourceDir.relativize(file));
+            if (unsupportedName != null) {
+                // reported like a file that cannot be read: skipped and listed, or the backup fails
+                unsupported++;
+                onReadError.handle(file, new IOException(unsupportedName + ": " + file));
+                continue;
+            }
+
             byGroup.get(SbkGroup.classify(sourceDir.relativize(file))).add(file);
         }
 
@@ -172,7 +258,7 @@ public final class SbkWriter {
             byGroup.get(g).sort(byRelativePath);
         }
 
-        int totalFiles = files.size();
+        int totalFiles = files.size() - unsupported;
         int[] completed = {0};
 
         Map<SbkGroup, SbkSolidBuilder> builders = new EnumMap<>(SbkGroup.class);
@@ -202,7 +288,7 @@ public final class SbkWriter {
 
                 for (Path file : byGroup.get(group)) {
                     Path rel = sourceDir.relativize(file);
-                    String archivePathStr = levelName.resolve(rel).toString().replace('\\', '/');
+                    String archivePathStr = SbkWriter.archivePath(levelName, rel);
 
                     // Only reading and preprocessing a file can fail per file. Errors while compressing or writing frames
                     // are not caught here: the frame directory and index would no longer match the data, so they abort
