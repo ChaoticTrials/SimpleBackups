@@ -1,5 +1,7 @@
 package de.melanx.simplebackups.sbk;
 
+import de.melanx.simplebackups.SimpleBackups;
+
 import java.io.*;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -22,6 +24,9 @@ import java.util.zip.GZIPOutputStream;
  */
 public final class SbkReader {
 
+    // header-declared blocks (frame directory, index) are read into one array each
+    private static final long MAX_BLOCK_SIZE = 256L * 1024 * 1024;
+
     private SbkReader() {}
 
     /**
@@ -32,23 +37,10 @@ public final class SbkReader {
      */
     public static SbkInfo info(Path archivePath) throws IOException {
         try (RandomAccessFile raf = new RandomAccessFile(archivePath.toFile(), "r")) {
-            SbkHeader header = SbkHeader.read(raf);
-
-            raf.seek(header.frameDirOffset);
-            byte[] frameDirBytes = new byte[(int) header.frameDirSize];
-            raf.readFully(frameDirBytes);
-            SbkFrameDir frameDir = SbkFrameDir.read(
-                    new DataInputStream(new ByteArrayInputStream(frameDirBytes)));
-
-            raf.seek(header.indexOffset);
-            byte[] indexBytes = new byte[(int) header.indexCompressedSize];
-            raf.readFully(indexBytes);
-            List<SbkIndexEntry> entries = SbkIndex.read(
-                    new ByteArrayInputStream(indexBytes),
-                    header.algorithm,
-                    header.indexCompressedSize,
-                    header.indexChecksum,
-                    header.formatVersion);
+            Contents contents = SbkReader.open(raf);
+            SbkHeader header = contents.header();
+            SbkFrameDir frameDir = contents.frameDir();
+            List<SbkIndexEntry> entries = contents.entries();
 
             int[] groupFrames = new int[SbkGroup.values().length];
             long[] groupSizes = new long[SbkGroup.values().length];
@@ -65,25 +57,177 @@ public final class SbkReader {
         }
     }
 
+    private record Contents(SbkHeader header, SbkFrameDir frameDir, List<SbkIndexEntry> entries) {}
+
+    /**
+     * Reads header, frame directory and index, and checks that they describe an archive that can be restored
+     * completely, before any file is written. Checksums only catch accidental damage; every size, offset and count is
+     * checked against the file and each other here, so a damaged or crafted archive fails with an
+     * {@link SbkException} instead of a runtime error, a huge allocation or a partly restored world.
+     */
+    private static Contents open(RandomAccessFile raf) throws IOException {
+        SbkHeader header = SbkHeader.read(raf);
+        long fileLength = raf.length();
+
+        SbkReader.checkRange("Frame directory", header.frameDirOffset, header.frameDirSize, fileLength);
+        SbkReader.checkRange("Index", header.indexOffset, header.indexCompressedSize, fileLength);
+
+        raf.seek(header.frameDirOffset);
+        byte[] frameDirBytes = new byte[(int) header.frameDirSize];
+        raf.readFully(frameDirBytes);
+        SbkFrameDir frameDir = SbkFrameDir.read(new DataInputStream(new ByteArrayInputStream(frameDirBytes)), header.frameSizeBytes, fileLength);
+        if (frameDir.diskSize() != header.frameDirSize) {
+            throw new SbkException("Header declares a frame directory size of " + header.frameDirSize
+                    + " bytes, but the frame directory occupies " + frameDir.diskSize() + " bytes");
+        }
+
+        raf.seek(header.indexOffset);
+        byte[] indexBytes = new byte[(int) header.indexCompressedSize];
+        raf.readFully(indexBytes);
+        List<SbkIndexEntry> entries = SbkIndex.read(
+                new ByteArrayInputStream(indexBytes),
+                header.algorithm,
+                header.indexCompressedSize,
+                header.indexRawSize,
+                header.indexChecksum,
+                header.formatVersion);
+        if (header.fileCount != entries.size()) {
+            throw new SbkException("Header declares " + Long.toUnsignedString(header.fileCount)
+                    + " files, but the index lists " + entries.size());
+        }
+
+        SbkReader.checkStreamRanges(entries, frameDir, header.frameSizeBytes);
+        SbkReader.checkPathConflicts(entries);
+        return new Contents(header, frameDir, entries);
+    }
+
+    /**
+     * A block must lie after the header and inside the file. The size is also bounded by the array it is read into.
+     */
+    private static void checkRange(String what, long offset, long size, long fileLength) {
+        // unsigned on disk, so negative values are huge ones; compared without adding to avoid overflow
+        if (offset < SbkHeader.DISK_SIZE || size < 0 || offset > fileLength || size > fileLength - offset) {
+            throw new SbkException(what + " lies outside of the archive (offset " + Long.toUnsignedString(offset)
+                    + ", size " + Long.toUnsignedString(size) + ", file length " + fileLength + ")");
+        }
+
+        if (size > MAX_BLOCK_SIZE) {
+            throw new SbkException(what + " size " + size + " exceeds sanity limit " + MAX_BLOCK_SIZE);
+        }
+    }
+
+    /**
+     * Every entry must lie within the data of its group. Frames are located by dividing by the frame size, so every
+     * frame of a group except the last must be full; the writer never produces anything else.
+     */
+    private static void checkStreamRanges(List<SbkIndexEntry> entries, SbkFrameDir frameDir, long frameSize) {
+        long[] groupSpan = new long[SbkGroup.values().length];
+        for (SbkGroup group : SbkGroup.values()) {
+            List<SbkFrameEntry> frames = frameDir.framesFor(group);
+            for (int i = 0; i < frames.size(); i++) {
+                if (i < frames.size() - 1 && frames.get(i).rawSize() != frameSize) {
+                    throw new SbkException("Frame " + i + " of group " + group + " is not the last one, but holds only "
+                            + frames.get(i).rawSize() + " of " + frameSize + " bytes");
+                }
+
+                groupSpan[group.id] += frames.get(i).rawSize();
+            }
+        }
+
+        for (SbkIndexEntry entry : entries) {
+            // unsigned on disk, so negative values are huge ones
+            if (entry.streamOffset() < 0 || entry.streamRawSize() < 0 || entry.originalSize() < 0
+                    || entry.streamRawSize() > groupSpan[entry.group().id] - entry.streamOffset()) {
+                throw new SbkException("Index entry " + entry.path() + " lies outside of the data of group " + entry.group()
+                        + " (offset " + Long.toUnsignedString(entry.streamOffset()) + ", size " + Long.toUnsignedString(entry.streamRawSize())
+                        + ", group size " + groupSpan[entry.group().id] + ")");
+            }
+        }
+    }
+
+    /**
+     * Two entries for the same file, or a file that is also another entry's directory, cannot be restored to one
+     * consistent tree; refused before anything is written. Empty and {@code .} components are ignored, as the file
+     * system does.
+     */
+    private static void checkPathConflicts(List<SbkIndexEntry> entries) {
+        Map<String, String> files = new HashMap<>();
+        for (SbkIndexEntry entry : entries) {
+            String key = SbkReader.normalizedPath(entry.path());
+            if (key.isEmpty()) {
+                throw new SbkException("Archive path '" + entry.path() + "' names the output directory itself");
+            }
+
+            String other = files.putIfAbsent(key, entry.path());
+            if (other != null) {
+                String message = other.equals(entry.path())
+                        ? "Archive lists the path '" + entry.path() + "' more than once"
+                        : "Archive paths '" + other + "' and '" + entry.path() + "' refer to the same file";
+                if (entry.path().indexOf('\uFFFD') >= 0) {
+                    // older writers replaced what Java could not decode instead of skipping the file
+                    message += ". The path contains U+FFFD: the writer could not decode the original file names, such"
+                            + " as names that are not UTF-8, or any non-ASCII name when Java runs in the C or POSIX"
+                            + " locale, and stored different files under the same name";
+                }
+
+                throw new SbkException(message);
+            }
+        }
+
+        for (Map.Entry<String, String> file : files.entrySet()) {
+            String key = file.getKey();
+            for (int slash = key.indexOf('/'); slash >= 0; slash = key.indexOf('/', slash + 1)) {
+                String parent = files.get(key.substring(0, slash));
+                if (parent != null) {
+                    throw new SbkException("Archive path '" + parent + "' is both a file and a directory (it contains '" + file.getValue() + "')");
+                }
+            }
+        }
+    }
+
+    private static String normalizedPath(String path) {
+        Deque<String> components = new ArrayDeque<>();
+        for (String component : path.split("/")) {
+            if (component.isEmpty() || component.equals(".")) {
+                continue;
+            }
+
+            if (component.equals("..") && !components.isEmpty() && !components.peekLast().equals("..")) {
+                components.removeLast();
+            } else {
+                components.addLast(component);
+            }
+        }
+
+        return String.join("/", components);
+    }
+
+    /**
+     * Paths that differ only in letter case are different files on Linux, but the same one on Windows and usually
+     * macOS, where the later one would silently replace the earlier.
+     */
+    private static void warnAboutCaseCollisions(List<SbkIndexEntry> entries, Set<String> toExtract) {
+        Map<String, String> folded = new HashMap<>();
+        int warned = 0;
+        for (SbkIndexEntry entry : entries) {
+            if (!toExtract.contains(entry.path())) {
+                continue;
+            }
+
+            String key = SbkReader.normalizedPath(entry.path()).toLowerCase(Locale.ROOT);
+            String other = folded.putIfAbsent(key, entry.path());
+            if (other != null && warned++ < 10) {
+                SimpleBackups.LOGGER.warn("[SBK] Archive paths '{}' and '{}' differ only in letter case; on a case-insensitive file system one replaces the other", other, entry.path());
+            }
+        }
+    }
+
     public static long extract(Path archivePath, Path outputDir, Set<String> toExtract, SbkProgress progress) throws IOException {
         try (RandomAccessFile raf = new RandomAccessFile(archivePath.toFile(), "r")) {
-            SbkHeader header = SbkHeader.read(raf);
-
-            raf.seek(header.frameDirOffset);
-            byte[] frameDirBytes = new byte[(int) header.frameDirSize];
-            raf.readFully(frameDirBytes);
-            SbkFrameDir frameDir = SbkFrameDir.read(
-                    new DataInputStream(new ByteArrayInputStream(frameDirBytes)));
-
-            raf.seek(header.indexOffset);
-            byte[] indexBytes = new byte[(int) header.indexCompressedSize];
-            raf.readFully(indexBytes);
-            List<SbkIndexEntry> entries = SbkIndex.read(
-                    new ByteArrayInputStream(indexBytes),
-                    header.algorithm,
-                    header.indexCompressedSize,
-                    header.indexChecksum,
-                    header.formatVersion);
+            Contents contents = SbkReader.open(raf);
+            SbkHeader header = contents.header();
+            SbkFrameDir frameDir = contents.frameDir();
+            List<SbkIndexEntry> entries = contents.entries();
 
             // Validate every target path before writing anything, so a malicious archive cannot partially extract
             for (SbkIndexEntry entry : entries) {
@@ -91,6 +235,7 @@ public final class SbkReader {
                     SbkReader.resolveEntryPath(outputDir, entry.path());
                 }
             }
+            SbkReader.warnAboutCaseCollisions(entries, toExtract);
 
             long frameSize = header.frameSizeBytes;
             int total = toExtract.size();

@@ -1,12 +1,12 @@
 package de.melanx.simplebackups.sbk;
 
-import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 
 /**
  * One frame directory entry. 20 bytes on disk (little-endian):
- * frameOffset(u64) + compressedSize(u32) + rawSize(u32) + checksum(u32)
+ * frameOffset(u64) + compressedSize(u32) + rawSize(u32) + checksum(u32). Read by {@link SbkFrameDir#read}, which
+ * checks the values.
  */
 public record SbkFrameEntry(long frameOffset, int compressedSize, int rawSize, int checksum) {
 
@@ -20,17 +20,5 @@ public record SbkFrameEntry(long frameOffset, int compressedSize, int rawSize, i
         out.writeInt(Integer.reverseBytes(this.compressedSize));
         out.writeInt(Integer.reverseBytes(this.rawSize));
         out.writeInt(Integer.reverseBytes(this.checksum));
-    }
-
-    /**
-     * Read one entry from the stream (little-endian).
-     */
-    public static SbkFrameEntry read(DataInputStream in) throws IOException {
-        long frameOffset = Long.reverseBytes(in.readLong());
-        int compressedSize = Integer.reverseBytes(in.readInt());
-        int rawSize = Integer.reverseBytes(in.readInt());
-        int checksum = Integer.reverseBytes(in.readInt());
-
-        return new SbkFrameEntry(frameOffset, compressedSize, rawSize, checksum);
     }
 }
