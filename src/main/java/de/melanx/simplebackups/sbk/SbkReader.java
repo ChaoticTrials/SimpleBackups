@@ -321,7 +321,8 @@ public final class SbkReader {
         Path base = outputDir.toAbsolutePath().normalize();
         Path resolved;
         try {
-            if (entryPath.isEmpty() || Path.of(entryPath).isAbsolute() || entryPath.startsWith("/") || entryPath.startsWith("\\")) {
+            // writers only use '/'; a backslash would be a separator on Windows but part of the name elsewhere
+            if (entryPath.isEmpty() || entryPath.indexOf('\\') >= 0 || Path.of(entryPath).isAbsolute() || entryPath.startsWith("/")) {
                 throw new SbkException("Illegal path in archive: " + entryPath);
             }
 
