@@ -54,6 +54,11 @@ public final class SbkWriter {
      * in memory. Region files are far smaller in practice; this only keeps unusual files from exhausting the heap.
      */
     private static final long MAX_PREPROCESS_SIZE = 64L * 1024 * 1024;
+    /**
+     * Larger unpacked NBT data (a whole NBT file, or all chunks of a region file together) is not converted either.
+     * A small file can unpack to far more than its size; it is held in memory while writing and restoring.
+     */
+    static final int MAX_UNPACKED_SIZE = 128 * 1024 * 1024;
     private static final int RAW_READ_BUFFER_SIZE = 1024 * 1024;
 
     private SbkWriter() {}
@@ -447,9 +452,37 @@ public final class SbkWriter {
             throw new SbkUnconvertibleException("it is not gzip-compressed");
         }
 
-        try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
-            return gzip.readAllBytes();
+        // the gzip trailer holds the unpacked size (modulo 2^32, of the last member only): refuse obvious cases before
+        // unpacking anything, readUnpacked catches the rest
+        if (bytes.length >= 18 && Integer.toUnsignedLong(SbkWriter.getIntLE(bytes, bytes.length - 4)) > MAX_UNPACKED_SIZE) {
+            throw SbkWriter.tooLargeUnpacked();
         }
+
+        try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
+            return SbkWriter.readUnpacked(gzip, MAX_UNPACKED_SIZE);
+        }
+    }
+
+    /**
+     * Reads the rest of {@code in}, but refuses data larger than {@code limit} before it is all in memory, so the
+     * caller stores the file unmodified instead. Up to about twice {@code limit} is in memory while reading.
+     */
+    static byte[] readUnpacked(InputStream in, int limit) throws IOException {
+        // readNBytes grows its buffer as data arrives instead of allocating the whole limit up front
+        byte[] data = in.readNBytes(limit + 1);
+        if (data.length > limit) {
+            throw SbkWriter.tooLargeUnpacked();
+        }
+
+        return data;
+    }
+
+    private static int getIntLE(byte[] bytes, int offset) {
+        return (bytes[offset] & 0xFF) | ((bytes[offset + 1] & 0xFF) << 8) | ((bytes[offset + 2] & 0xFF) << 16) | ((bytes[offset + 3] & 0xFF) << 24);
+    }
+
+    static SbkUnconvertibleException tooLargeUnpacked() {
+        return new SbkUnconvertibleException("it unpacks to more than " + (MAX_UNPACKED_SIZE >> 20) + " MiB");
     }
 
     private static byte[] minifyJson(byte[] bytes) {
