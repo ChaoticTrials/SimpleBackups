@@ -82,15 +82,28 @@ public final class McapProcessor {
         record ChunkEntry(int x, int z, byte[] rawNbt) {}
         List<ChunkEntry> entries = new ArrayList<>(occupied.size());
         for (ChunkLoc loc : occupied) {
-            int byteOffset = loc.sectorOffset() * SECTOR_SIZE;
-            int available = mcaBytes.length - byteOffset;
-            if (available < 5) continue; // need at least 4-byte length + 1-byte type
+            // Anything that does not look like a healthy region file is refused, so the caller keeps the
+            // file's bytes as they are. Skipping the chunk would lose it, and a garbage location table must
+            // not crash the backup either.
+            long byteOffset = (long) loc.sectorOffset() * SECTOR_SIZE;
+            if (loc.sectorOffset() < 2 || byteOffset + 5 > mcaBytes.length) {
+                throw McapProcessor.corrupt(loc.x(), loc.z(), "its location is outside of the file");
+            }
+
+            int available = (int) (mcaBytes.length - byteOffset);
             DataInputStream chunkStream = new DataInputStream(
-                    new ByteArrayInputStream(mcaBytes, byteOffset, Math.min(loc.sectorCount() * SECTOR_SIZE, available)));
+                    new ByteArrayInputStream(mcaBytes, (int) byteOffset, Math.min(loc.sectorCount() * SECTOR_SIZE, available)));
             int length = chunkStream.readInt(); // BE
-            if (length <= 0) continue;
+            if (length <= 0) {
+                throw McapProcessor.corrupt(loc.x(), loc.z(), "its length is " + length);
+            }
+
             int compressionType = chunkStream.readUnsignedByte();
             byte[] compressedNbt = chunkStream.readNBytes(length - 1);
+            if (compressedNbt.length != length - 1) {
+                throw McapProcessor.corrupt(loc.x(), loc.z(), "it is truncated");
+            }
+
             byte[] rawNbt = McapProcessor.decompress(compressionType, compressedNbt);
             McapProcessor.checkFitsInRegion(rawNbt, loc.x(), loc.z());
 
@@ -234,6 +247,10 @@ public final class McapProcessor {
      */
     private static int sectorsFor(int compressedLength) {
         return (4 + 1 + compressedLength + SECTOR_SIZE - 1) / SECTOR_SIZE;
+    }
+
+    private static SbkException corrupt(int x, int z, String reason) {
+        return new SbkException("Corrupt region file, chunk " + x + "," + z + ": " + reason);
     }
 
     private static byte[] decompress(int compressionType, byte[] data) throws IOException {
