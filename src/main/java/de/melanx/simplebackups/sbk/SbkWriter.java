@@ -72,6 +72,17 @@ public final class SbkWriter {
         ExecutorService pool = Executors.newFixedThreadPool(nThreads);
         try {
             return SbkWriter.doCompress(sourceDir, files, levelName, outputFile, algorithm, level, maxInFlight, pool, progress);
+        } catch (Throwable t) {
+            // frames still waiting to be compressed are no longer needed
+            pool.shutdownNow();
+            // an aborted archive must not stay behind under its final name, where it would look like a backup
+            try {
+                Files.deleteIfExists(outputFile);
+            } catch (IOException e) {
+                t.addSuppressed(e);
+            }
+
+            throw t;
         } finally {
             pool.shutdown();
         }
@@ -122,14 +133,20 @@ public final class SbkWriter {
                     Path rel = sourceDir.relativize(file);
                     String archivePathStr = levelName.resolve(rel).toString().replace('\\', '/');
 
+                    // Only reading and preprocessing a file can fail per file. Errors while compressing or writing frames
+                    // are not caught here: the frame directory and index would no longer match the data, so they abort
+                    // the archive instead of giving later files the wrong contents.
+                    byte[] preprocessed = null;
+                    long originalSize = 0;
+                    long mtimeMs = 0;
+                    int fileChecksum = 0;
                     try {
                         byte[] rawBytes = Files.readAllBytes(file);
                         BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
-                        long mtimeMs = attrs.lastModifiedTime().toMillis();
-                        long originalSize = rawBytes.length;
-                        int fileChecksum = SbkChecksum.xxHash32(rawBytes);
+                        mtimeMs = attrs.lastModifiedTime().toMillis();
+                        originalSize = rawBytes.length;
+                        fileChecksum = SbkChecksum.xxHash32(rawBytes);
 
-                        byte[] preprocessed;
                         try {
                             preprocessed = SbkWriter.preprocess(group, rawBytes);
                         } catch (IOException | SbkException e) {
@@ -149,10 +166,11 @@ public final class SbkWriter {
                             byGroup.get(SbkGroup.RAW).add(file);
                             continue;
                         }
+                    } catch (IOException e) {
+                        SimpleBackups.LOGGER.error("Failed to read file {}", file, e);
+                    }
 
-                        //noinspection UnusedAssignment
-                        rawBytes = null;
-
+                    if (preprocessed != null) {
                         builder.add(archivePathStr, preprocessed.length, originalSize, mtimeMs, fileChecksum);
 
                         int written = 0;
@@ -169,8 +187,6 @@ public final class SbkWriter {
                                 }
                             }
                         }
-                    } catch (IOException e) {
-                        SimpleBackups.LOGGER.error("Failed to compress file {}", file, e);
                     }
 
                     completed[0]++;
