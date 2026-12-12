@@ -240,14 +240,24 @@ public final class SbkReader {
             long frameSize = header.frameSizeBytes;
             int total = toExtract.size();
 
+            // In stream order, the frames are needed in ascending order. The index itself may be sorted differently
+            // (the Rust tool sorts it by path, mixing groups), so sort the requested entries instead of relying on it.
+            List<SbkIndexEntry> ordered = new ArrayList<>();
+            for (SbkIndexEntry entry : entries) {
+                if (toExtract.contains(entry.path())) {
+                    ordered.add(entry);
+                }
+            }
+            ordered.sort(Comparator.comparingInt((SbkIndexEntry e) -> e.group().id).thenComparingLong(SbkIndexEntry::streamOffset));
+
             // Frame cache: frameKey → decompressed frame bytes
             Map<Long, byte[]> frameCache = new HashMap<>();
             int extracted = 0;
-            for (int i = 0; i < entries.size(); i++) {
-                SbkIndexEntry entry = entries.get(i);
-                if (!toExtract.contains(entry.path())) {
-                    continue;
-                }
+            for (SbkIndexEntry entry : ordered) {
+                // frames before this entry's first one are not needed by it or any later entry; frame keys sort like
+                // (group, frame index), so that is every smaller key
+                long firstKey = ((long) entry.group().id << 32) | (entry.streamOffset() / frameSize);
+                frameCache.keySet().removeIf(key -> key < firstKey);
 
                 Path outFile = SbkReader.resolveEntryPath(outputDir, entry.path());
                 Files.createDirectories(outFile.getParent());
@@ -279,7 +289,6 @@ public final class SbkReader {
 
                 extracted++;
                 progress.onFile(extracted, total, entry.path());
-                SbkReader.evictUnneededFrames(frameCache, entries, i, frameSize);
             }
 
             return extracted;
@@ -440,15 +449,6 @@ public final class SbkReader {
         if (SbkChecksum.xxHash32(preprocessed) != entry.streamChecksum()) {
             throw new SbkException("Checksum mismatch for " + entry.path());
         }
-    }
-
-    private static void evictUnneededFrames(Map<Long, byte[]> frameCache, List<SbkIndexEntry> entries, int currentIndex, long frameSize) {
-        Set<Long> stillNeeded = new HashSet<>();
-        for (int j = currentIndex + 1; j < entries.size(); j++) {
-            stillNeeded.addAll(SbkFrameExtractor.requiredFrames(entries.get(j), frameSize));
-        }
-
-        frameCache.keySet().retainAll(stillNeeded);
     }
 
     private static byte[] postprocess(SbkGroup group, byte[] preprocessed, int formatVersion) throws IOException {
