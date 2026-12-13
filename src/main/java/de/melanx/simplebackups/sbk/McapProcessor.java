@@ -35,6 +35,7 @@ import java.util.zip.InflaterInputStream;
  * The layout is chosen by the archive's format version, not by the stream. {@link #toMcap} always writes the
  * current layout; chunks read from a version 1 stream restore with timestamp 0.
  */
+@Deprecated(forRemoval = true)
 public final class McapProcessor {
 
     public static final byte[] MAGIC = {0x4D, 0x43, 0x41, 0x50};

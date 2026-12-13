@@ -22,6 +22,7 @@ import java.io.*;
  * a streaming read loop. If more bytes are produced, an exception is thrown
  * before they are loaded into memory.
  */
+@Deprecated(forRemoval = true)
 public final class SbkFrameCompressor {
 
     private SbkFrameCompressor() {}

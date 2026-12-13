@@ -106,6 +106,7 @@ public class LocalConfig {
                 .define("preCopy", true);
         sbkAlgorithm = builder
                 .comment(
+                        "SBK will be removed in 27.1",
                         "Compression algorithm for SBK format archives.",
                         "  LZMA2 - XZ/LZMA2 compression. Requires xz-java in external-dependencies (bundled in the -zstd build).",
                         "  ZSTD  - Zstandard compression. Requires zstd-jni in external-dependencies (bundled in the -zstd build).",

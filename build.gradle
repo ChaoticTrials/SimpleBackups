@@ -1,5 +1,5 @@
 plugins {
-    id 'org.moddingx.modgradle.meta' version '5.1.6'
+    id 'org.moddingx.modgradle.meta' version '5.1.7'
 }
 
 repositories {
@@ -18,7 +18,8 @@ repositories {
 
 var dev = System.getenv('IS_DEV')?.toBoolean() ?: false
 var releaseType = 'beta'
-var baseVersion = '26.3'
+var baseVersion = '26.4'
+var githubRepo = 'ChaoticTrials/SimpleBackups'
 var cherishedWorldsVersion = 'bK316SkZ' // 13.0.1+1.21.8
 
 mod.configure {
@@ -34,10 +35,10 @@ mod.configure {
         }
     }
 
-    neoforge "${baseVersion}.0.37-beta"
+    neoforge "${baseVersion}.0.16-beta"
 
     license 'The Apache License, Version 2.0'
-    github 'ChaoticTrials/SimpleBackups'
+    github githubRepo
 
     artifacts {
         sources {
@@ -54,7 +55,10 @@ mod.configure {
         def lines = defaultChangelog.toString().split('\n')
         def filteredChangelog = lines.findAll { !it.startsWith('- [[meta]') }.join('\n')
 
-        return filteredChangelog
+        def tagVersion = project.version.toString()
+        def tagLink = "[${tagVersion}](https://github.com/${githubRepo}/releases/tag/${tagVersion})"
+
+        return "${filteredChangelog}\n\n*Source: ${tagLink}*".toString()
     }
 
 
@@ -70,7 +74,7 @@ mod.configure {
         all {
             type releaseType
             environmentType 'client_and_server_optional'
-            version '26.3'
+            version '26.4'
             optional 'cherished-worlds'
         }
         curseforge {
@@ -96,5 +100,5 @@ dependencies {
     compileOnly "maven.modrinth:cherished-worlds:${cherishedWorldsVersion}"
 
     implementation(jarJar('org.tukaani:xz:1.12'))
-    implementation(jarJar('com.github.luben:zstd-jni:1.5.7-16'))
+    implementation(jarJar('com.github.luben:zstd-jni:1.5.7-29'))
 }

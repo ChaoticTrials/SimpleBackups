@@ -11,6 +11,7 @@ package de.melanx.simplebackups.sbk;
  * the header. On decompression, the algorithm is read from the header
  * and used unconditionally - there is no fallback during reading.
  */
+@Deprecated(forRemoval = true)
 public enum SbkAlgorithm {
 
     /**

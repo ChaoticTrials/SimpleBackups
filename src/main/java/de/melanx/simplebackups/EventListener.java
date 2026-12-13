@@ -1,17 +1,16 @@
 package de.melanx.simplebackups;
 
 import de.melanx.simplebackups.commands.BackupCommand;
+import de.melanx.simplebackups.commands.CommandPermission;
 import de.melanx.simplebackups.commands.MergeCommand;
 import de.melanx.simplebackups.commands.PauseCommand;
 import de.melanx.simplebackups.config.LocalConfig;
-import de.melanx.simplebackups.config.SyncedConfig;
 import de.melanx.simplebackups.merging.MergerBase;
 import de.melanx.simplebackups.network.Pause;
 import net.minecraft.commands.Commands;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.permissions.Permissions;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -27,7 +26,7 @@ public class EventListener {
     @SubscribeEvent
     public void registerCommands(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal(SimpleBackups.MODID)
-                .requires(stack -> SyncedConfig.commandsCheatsDisabled() || stack.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER))
+                .requires(Commands.hasPermission(CommandPermission.INSTANCE))
                 .then(BackupCommand.register())
                 .then(PauseCommand.register())
                 .then(MergeCommand.register()));

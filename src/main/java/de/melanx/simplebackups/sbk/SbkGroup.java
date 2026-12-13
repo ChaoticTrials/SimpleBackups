@@ -4,6 +4,7 @@ import javax.annotation.Nullable;
 import java.nio.file.Path;
 import java.util.Locale;
 
+@Deprecated(forRemoval = true)
 public enum SbkGroup {
     MCA(0),
     NBT(1),

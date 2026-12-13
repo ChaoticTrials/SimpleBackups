@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
  * <p>{@code streamChecksum} is the xxHash32 of the preprocessed bytes in the solid stream. Entries read from a
  * version 1 archive have none; it is 0 there and must not be checked.
  */
+@Deprecated(forRemoval = true)
 public record SbkIndexEntry(String path, long mtimeMs, SbkGroup group, long streamOffset, long streamRawSize, long originalSize, int fileChecksum, int streamChecksum) {
 
     public void write(DataOutputStream out) throws IOException {

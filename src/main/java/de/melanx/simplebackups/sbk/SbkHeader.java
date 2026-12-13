@@ -26,6 +26,7 @@ import java.io.RandomAccessFile;
  *  75–78    4   header_checksum        xxHash32 of bytes 0–74 (this field = 0)
  * </pre>
  */
+@Deprecated(forRemoval = true)
 public final class SbkHeader {
 
     public static final byte[] MAGIC = {0x53, 0x42, 0x4B, 0x21, 0x56, 0x31, 0x0D, 0x0A};

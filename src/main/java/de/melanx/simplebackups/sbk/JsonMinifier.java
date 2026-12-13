@@ -13,6 +13,7 @@ import java.util.Arrays;
  * <p>Works directly on the bytes without building a tree, and keeps the nesting on its own stack instead of
  * recursing, so deeply nested files cannot overflow the thread's stack.
  */
+@Deprecated(forRemoval = true)
 final class JsonMinifier {
 
     private final byte[] in;

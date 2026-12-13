@@ -11,6 +11,7 @@ import java.util.List;
  * is handled by {@link SbkWriter}, which calls {@link #add} after writing each
  * file's preprocessed bytes into the current frame buffer.
  */
+@Deprecated(forRemoval = true)
 public final class SbkSolidBuilder {
 
     private final SbkGroup group;

@@ -4,6 +4,7 @@ package de.melanx.simplebackups.sbk;
  * Pure-Java xxHash32 implementation used for SBK frame and header checksums.
  * Implements the xxHash32 algorithm (seed always 0).
  */
+@Deprecated(forRemoval = true)
 public final class SbkChecksum {
 
     private static final int PRIME1 = 0x9E3779B1;

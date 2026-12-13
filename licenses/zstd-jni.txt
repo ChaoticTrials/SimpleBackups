@@ -1,6 +1,6 @@
 This product bundles zstd-jni.
 The following is the original license text.
-Source: https://github.com/luben/zstd-jni/blob/92a338167cc6221b618f34e22010ec62ff2eea95/LICENSE
+Source: https://github.com/luben/zstd-jni/blob/0c2f35694321a68c790f1d7f45a2a61304e9823e/LICENSE
 
 Copyright (c) 2015-present, Luben Karavelov/ All rights reserved.
 

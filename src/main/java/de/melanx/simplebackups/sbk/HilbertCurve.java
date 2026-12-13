@@ -3,6 +3,7 @@ package de.melanx.simplebackups.sbk;
 /**
  * Order-5 (32x32) Hilbert curve. Maps (x,z) in [0,31]^2 to index in [0,1023].
  */
+@Deprecated(forRemoval = true)
 public final class HilbertCurve {
 
     private HilbertCurve() {}

@@ -10,6 +10,7 @@ import java.util.List;
  * <p>The index is compressed using the archive's declared algorithm and protected
  * by an xxHash32 checksum of the compressed bytes.
  */
+@Deprecated(forRemoval = true)
 public final class SbkIndex {
 
     /**

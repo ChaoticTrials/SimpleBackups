@@ -13,6 +13,7 @@ import java.util.Map;
  * Directory of frame entries, one list per group.
  * On disk: for each group (IDs 0–3 in order): u32 LE frame count, then N SbkFrameEntry records.
  */
+@Deprecated(forRemoval = true)
 public final class SbkFrameDir {
 
     private static final long MAX_FRAMES_PER_GROUP = 1_000_000;

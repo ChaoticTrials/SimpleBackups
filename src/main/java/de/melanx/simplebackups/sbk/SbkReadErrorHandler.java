@@ -8,6 +8,7 @@ import java.nio.file.Path;
  * missing permissions, a file locked by another process, or a file that was deleted meanwhile.
  */
 @FunctionalInterface
+@Deprecated(forRemoval = true)
 public interface SbkReadErrorHandler {
 
     /**

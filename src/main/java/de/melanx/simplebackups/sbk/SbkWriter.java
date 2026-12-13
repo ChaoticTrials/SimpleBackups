@@ -5,19 +5,10 @@ import de.melanx.simplebackups.ToolsLoader;
 
 import java.io.*;
 import java.nio.channels.FileChannel;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
+import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.*;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -51,6 +42,7 @@ import java.util.zip.GZIPInputStream;
  *   [compressed index block]   ← header.indexOffset points here
  * </pre>
  */
+@Deprecated(forRemoval = true)
 public final class SbkWriter {
 
     /**

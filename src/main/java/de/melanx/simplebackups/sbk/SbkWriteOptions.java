@@ -13,6 +13,7 @@ import de.melanx.simplebackups.ToolsLoader;
  *     .build();
  * }</pre>
  */
+@Deprecated(forRemoval = true)
 public final class SbkWriteOptions {
 
     /**

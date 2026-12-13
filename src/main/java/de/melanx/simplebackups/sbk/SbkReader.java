@@ -3,12 +3,7 @@ package de.melanx.simplebackups.sbk;
 import de.melanx.simplebackups.SimpleBackups;
 
 import java.io.*;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
+import java.nio.file.*;
 import java.nio.file.attribute.FileTime;
 import java.util.*;
 import java.util.zip.GZIPOutputStream;
@@ -22,6 +17,7 @@ import java.util.zip.GZIPOutputStream;
  * <p>{@link #extractAll} decompresses all frames and reconstructs every file,
  * restoring original file formats and last-modified timestamps.
  */
+@Deprecated(forRemoval = true)
 public final class SbkReader {
 
     // header-declared blocks (frame directory, index) are read into one array each

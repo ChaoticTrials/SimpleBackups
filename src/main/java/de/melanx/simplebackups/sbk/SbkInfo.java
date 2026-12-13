@@ -3,6 +3,7 @@ package de.melanx.simplebackups.sbk;
 import javax.annotation.Nonnull;
 import java.util.List;
 
+@Deprecated(forRemoval = true)
 public record SbkInfo(int formatVersion, long fileCount, long frameSizeBytes,
                       int[] groupFrames, long[] groupSizes, List<SbkIndexEntry> entries) {
 

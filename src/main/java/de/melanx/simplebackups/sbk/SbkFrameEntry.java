@@ -8,6 +8,7 @@ import java.io.IOException;
  * frameOffset(u64) + compressedSize(u32) + rawSize(u32) + checksum(u32). Read by {@link SbkFrameDir#read}, which
  * checks the values.
  */
+@Deprecated(forRemoval = true)
 public record SbkFrameEntry(long frameOffset, int compressedSize, int rawSize, int checksum) {
 
     public static final int DISK_SIZE = 20;

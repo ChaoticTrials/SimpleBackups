@@ -8,6 +8,7 @@ import java.util.Set;
  * Utilities for determining which frames are needed to reconstruct an index entry
  * and for slicing the entry's bytes out of the decompressed frame cache.
  */
+@Deprecated(forRemoval = true)
 public final class SbkFrameExtractor {
 
     // the largest array size the JVM reliably allocates

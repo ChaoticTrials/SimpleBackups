@@ -33,7 +33,7 @@ public class BackupData extends SavedData {
                     new BackupData(lastSaved, lastFullBackup, paused, usesTickCounter, backupsSinceLastPlayerJoined)));
 
     public static SavedDataType<BackupData> type() {
-        return new SavedDataType<>(Identifier.fromNamespaceAndPath("simplebackups", "data"), context -> new BackupData(0, 0, false, LocalConfig.useTickCounter(), 0), context -> CODEC);
+        return new SavedDataType<>(Identifier.fromNamespaceAndPath("simplebackups", "data"), () -> new BackupData(0, 0, false, LocalConfig.useTickCounter(), 0), CODEC);
     }
 
     private BackupData(long lastSaved, long lastFullBackup, boolean paused, boolean usesTickCounter, int backupsSinceLastPlayerJoined) {

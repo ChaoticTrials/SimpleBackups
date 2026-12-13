@@ -1,6 +1,6 @@
 This product bundles xz.
 The following is the original license text.
-Source: https://git.tukaani.org/?p=xz-java.git;a=blob;f=COPYING
+Source: https://github.com/tukaani-project/xz-java/blob/107a519fac1e6789101ad9c234afe3dc407be7f5/COPYING
 
 Copyright (C) The XZ for Java authors and contributors
 
