@@ -1,5 +1,6 @@
 package de.melanx.simplebackups.config;
 
+import de.melanx.simplebackups.PathUtil;
 import de.melanx.simplebackups.StorageSize;
 import de.melanx.simplebackups.ToolsLoader;
 import de.melanx.simplebackups.compression.CompressionBase;
@@ -215,10 +216,11 @@ public class LocalConfig {
     public static Path getOutputPath(@Nullable String levelId) {
         Path base = Paths.get(outputPath.get());
         boolean withSubDir = levelId != null && !levelId.isEmpty() && createSubDirs.get();
+        Path target = withSubDir ? base.resolve(levelId) : base;
         try {
-            return withSubDir ? base.toRealPath().resolve(levelId) : base.toRealPath();
+            return PathUtil.resolveSymlinks(target);
         } catch (IOException e) {
-            return withSubDir ? base.resolve(levelId) : base;
+            return target.toAbsolutePath().normalize();
         }
     }
 

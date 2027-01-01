@@ -1,5 +1,6 @@
 package de.melanx.simplebackups.sbk;
 
+import de.melanx.simplebackups.PathUtil;
 import de.melanx.simplebackups.SimpleBackups;
 
 import java.io.*;
@@ -256,7 +257,10 @@ public final class SbkReader {
                 frameCache.keySet().removeIf(key -> key < firstKey);
 
                 Path outFile = SbkReader.resolveEntryPath(outputDir, entry.path());
-                Files.createDirectories(outFile.getParent());
+                Path parent = outFile.getParent();
+                if (parent != null) {
+                    PathUtil.ensureDirectories(parent);
+                }
                 if (entry.group() == SbkGroup.RAW && entry.streamRawSize() > frameSize) {
                     // large unmodified files are written frame by frame instead of being assembled in memory
                     SbkReader.streamRawEntry(raf, header, frameDir, frameCache, entry, outFile);

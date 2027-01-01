@@ -26,7 +26,7 @@ public class ZipCompression extends CompressionBase {
         try (ZipOutputStream zipStream = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(outputFile)))) {
             zipStream.setLevel(LocalConfig.getCompressionLevel());
 
-            Files.walkFileTree(levelPath, new CompressionFileVisitor(levelPath) {
+            CompressionBase.walkSourceTree(levelPath, new CompressionFileVisitor(levelPath) {
 
                 @Nonnull
                 public FileVisitResult visitFile_(@Nonnull Path file, @Nonnull BasicFileAttributes attrs) throws IOException {

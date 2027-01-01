@@ -5,6 +5,7 @@ import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import de.melanx.simplebackups.BackupChain;
+import de.melanx.simplebackups.PathUtil;
 import de.melanx.simplebackups.SimpleBackups;
 import de.melanx.simplebackups.compression.CompressionBase;
 import de.melanx.simplebackups.config.LocalConfig;
@@ -90,6 +91,11 @@ public abstract class MergerBase {
      */
     protected void writeMergedBackup(ArchiveWriter writer) throws IOException {
         Path target = this.mergedBackupPath();
+        Path parent = target.getParent();
+        if (parent != null) {
+            PathUtil.ensureDirectories(parent);
+        }
+
         Path partFile = SbkWriter.partFile(target);
         try {
             // its own resource, so it is closed even if wrapping it fails
@@ -208,7 +214,9 @@ public abstract class MergerBase {
                     return;
                 }
 
-                this.commandContext.getSource().sendSuccess(() -> Component.translatable("simplebackups.commands.finished", mainBackupsDir.getParent().relativize(mergedBackupPath).toString()), false);
+                Path displayBase = mainBackupsDir != null ? mainBackupsDir.getParent() : null;
+                String displayPath = displayBase != null ? displayBase.relativize(mergedBackupPath).toString() : mergedBackupPath.toString();
+                this.commandContext.getSource().sendSuccess(() -> Component.translatable("simplebackups.commands.finished", displayPath), false);
             } finally {
                 RUNNING.set(false);
             }

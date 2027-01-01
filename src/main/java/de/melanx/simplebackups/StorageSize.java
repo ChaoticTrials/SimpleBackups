@@ -51,7 +51,15 @@ public enum StorageSize {
             return 0;
         }
 
-        try (Stream<Path> stream = Files.walk(folderPath)) {
+        Path walkRoot;
+        try {
+            walkRoot = folderPath.toRealPath();
+        } catch (IOException e) {
+            SimpleBackups.LOGGER.warn("Failed to resolve {}", folderPath, e);
+            return 0L;
+        }
+
+        try (Stream<Path> stream = Files.walk(walkRoot)) {
             return stream
                     .filter(Files::isRegularFile)
                     .mapToLong(path -> {

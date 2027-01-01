@@ -8,6 +8,7 @@ import javax.annotation.Nullable;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
@@ -44,9 +45,19 @@ public class BackupChainManager {
             return;
         }
 
+        Path walkRoot;
+        try {
+            walkRoot = outputPath.toRealPath();
+        } catch (IOException e) {
+            SimpleBackups.LOGGER.warn("Failed to resolve backup directory \"{}\"", outputPath, e);
+            return;
+        }
+
         String suffix = CompressionBase.BackupFormat.SBK.getExtension() + SbkWriter.PART_SUFFIX;
-        try (Stream<Path> stream = Files.walk(outputPath)) {
-            stream.filter(path -> path.getFileName().toString().endsWith(suffix) && Files.isRegularFile(path) && !SbkWriter.isBeingWritten(path)).forEach(path -> {
+        try (Stream<Path> stream = Files.walk(walkRoot)) {
+            stream.filter(path -> path.getFileName().toString().endsWith(suffix)
+                    && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+                    && !SbkWriter.isBeingWritten(path)).forEach(path -> {
                 try {
                     Files.delete(path);
                     SimpleBackups.LOGGER.warn("Deleted unfinished backup file \"{}\", left behind when the server stopped while writing it", path);
@@ -62,7 +73,7 @@ public class BackupChainManager {
 
     public void addChain(BackupChain chain) {
         try {
-            Files.createDirectories(chain.getParentFolder());
+            PathUtil.ensureDirectories(chain.getParentFolder());
             chain.writeMetadata();
             this.chains.add(chain);
             this.chains.sort(Comparator.comparingLong(BackupChain::getLastUpdated));
@@ -114,19 +125,22 @@ public class BackupChainManager {
         List<BackupChain> chains = new ArrayList<>();
         try {
             Path outputPath = LocalConfig.getOutputPath(this.levelId);
-            if (!Files.exists(outputPath)) {
+            if (!Files.isDirectory(outputPath)) {
                 this.chains.clear();
                 return;
             }
 
-            Files.walk(outputPath).filter(Files::isDirectory).forEach(dir -> {
-                if (dir.resolve(BackupChain.METADATA_FILE).toFile().exists()) {
-                    BackupChain backupChain = BackupChain.readMetadata(dir);
-                    if (backupChain != null) {
-                        chains.add(backupChain);
+            Path walkRoot = outputPath.toRealPath();
+            try (Stream<Path> stream = Files.walk(walkRoot)) {
+                stream.filter(dir -> Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)).forEach(dir -> {
+                    if (Files.isRegularFile(dir.resolve(BackupChain.METADATA_FILE))) {
+                        BackupChain backupChain = BackupChain.readMetadata(dir);
+                        if (backupChain != null) {
+                            chains.add(backupChain);
+                        }
                     }
-                }
-            });
+                });
+            }
         } catch (IOException e) {
             throw new RuntimeException("Failed to reload backup chains for " + this.levelId, e);
         }
