@@ -12,7 +12,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
@@ -82,19 +81,9 @@ public class BackupChain {
     }
 
     public void deleteFiles() {
-        if (!Files.exists(this.parentFolder)) return;
-
         try {
-            Files.walk(this.parentFolder)
-                    .sorted(Comparator.reverseOrder())
-                    .forEach(path -> {
-                        try {
-                            Files.deleteIfExists(path);
-                        } catch (IOException e) {
-                            SimpleBackups.LOGGER.warn("Failed to delete \"{}\"", path, e);
-                        }
-                    });
-            Files.deleteIfExists(this.parentFolder);
+            PathUtil.deleteDirectoryTreeSafely(this.parentFolder, (path, e) ->
+                    SimpleBackups.LOGGER.warn("Failed to delete \"{}\"", path, e));
         } catch (IOException e) {
             SimpleBackups.LOGGER.warn("Failed to delete directory tree \"{}\"", this.parentFolder, e);
         }

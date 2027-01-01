@@ -29,7 +29,7 @@ public class ToolsLoader {
     public static void init() {
         if (!Files.isDirectory(ToolsLoader.TOOLS_DIR)) {
             try {
-                Files.createDirectories(ToolsLoader.TOOLS_DIR);
+                PathUtil.ensureDirectories(ToolsLoader.TOOLS_DIR);
             } catch (IOException e) {
                 LOGGER.error("Failed to create external-dependencies directory", e);
             }

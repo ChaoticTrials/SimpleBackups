@@ -170,14 +170,15 @@ public class BackupThread extends Thread {
             LogSnapshot latestLogSnapshot = this.getLogSnapshot(latestLogPath);
             BackupResult backupResult = null;
             String time = null;
+            Path resolvedBackupPath = this.backupPath;
 
             try {
                 this.deleteFiles();
 
-                Files.createDirectories(this.backupPath);
+                resolvedBackupPath = PathUtil.ensureDirectories(this.backupPath);
                 long start = System.currentTimeMillis();
                 this.broadcast("simplebackups.backup_started", Style.EMPTY.withColor(ChatFormatting.GOLD));
-                backupResult = CompressionBase.makeBackup(this.server, this.storageSource, this.backupPath, backupFilePath, this.createFullBackup(), this.format, this.lastSaved);
+                backupResult = CompressionBase.makeBackup(this.server, this.storageSource, resolvedBackupPath, backupFilePath, this.createFullBackup(), this.format, this.lastSaved);
                 long end = System.currentTimeMillis();
                 time = Timer.getTimer(end - start);
 
@@ -201,7 +202,7 @@ public class BackupThread extends Thread {
                 this.saveStorageSize();
 
                 this.broadcast("simplebackups.backup_finished", Style.EMPTY.withColor(backupResult.hasErrors() ? ChatFormatting.YELLOW : ChatFormatting.GOLD),
-                        time, StorageSize.getFormattedSize(backupFileSize), StorageSize.getFormattedSize(StorageSize.getFolderSize(this.backupPath)));
+                        time, StorageSize.getFormattedSize(backupFileSize), StorageSize.getFormattedSize(StorageSize.getFolderSize(resolvedBackupPath)));
 
                 if (backupResult.hasErrors()) {
                     MutableComponent erroredFiles = Component.literal(backupResult.errors().stream()
@@ -227,8 +228,7 @@ public class BackupThread extends Thread {
     }
 
     private Path getChainBackupFilePath() throws IOException {
-        Path worldBackupDir = this.backupPath;
-        Files.createDirectories(Files.exists(worldBackupDir) ? worldBackupDir.toRealPath() : worldBackupDir);
+        PathUtil.ensureDirectories(this.backupPath);
         String baseName = LocalDateTime.now().format(FORMATTER);
         BackupChain latestChain = this.manager.getLatestChain();
 

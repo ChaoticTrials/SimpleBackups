@@ -36,22 +36,24 @@ public class ZstdCompression extends CompressionBase {
             tarOut.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX);
             tarOut.setAddPaxHeadersForNonAsciiNames(true);
 
-            Files.walkFileTree(levelPath, new CompressionFileVisitor(levelPath) {
+            CompressionBase.walkSourceTree(levelPath, new CompressionFileVisitor(levelPath) {
 
                 @Nonnull
                 @Override
                 protected FileVisitResult visitFile_(@Nonnull Path file, @Nonnull BasicFileAttributes attrs) throws IOException {
                     String entryName = this.getNormalizedPath(levelName.resolve(levelPath.relativize(file)));
-                    TarArchiveEntry entry = new TarArchiveEntry(file.toFile(), entryName);
-                    entry.setSize(attrs.size());
-
-                    tarOut.putArchiveEntry(entry);
                     try (InputStream in = new BufferedInputStream(Files.newInputStream(file))) {
-                        in.transferTo(tarOut);
+                        TarArchiveEntry entry = new TarArchiveEntry(file, entryName);
+                        entry.setSize(attrs.size());
+
+                        tarOut.putArchiveEntry(entry);
+                        try {
+                            in.transferTo(tarOut);
+                        } finally {
+                            tarOut.closeArchiveEntry();
+                        }
                     } catch (IOException e) {
                         this.visitFileFailed(file, e);
-                    } finally {
-                        tarOut.closeArchiveEntry();
                     }
 
                     return FileVisitResult.CONTINUE;

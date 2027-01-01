@@ -9,7 +9,6 @@ import javax.annotation.Nonnull;
 import java.io.IOException;
 import java.nio.file.FileStore;
 import java.nio.file.FileVisitResult;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
@@ -39,7 +38,7 @@ public class SbkCompression extends CompressionBase {
                 return FileVisitResult.CONTINUE;
             }
         };
-        Files.walkFileTree(levelPath, visitor);
+        CompressionBase.walkSourceTree(levelPath, visitor);
 
         SbkWriteOptions options = SbkWriteOptions.builder()
                 .lzmaPreset(this.lzmaPreset())

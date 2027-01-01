@@ -1,6 +1,7 @@
 package de.melanx.simplebackups.compression;
 
 import de.melanx.simplebackups.BackupResult;
+import de.melanx.simplebackups.PathUtil;
 import de.melanx.simplebackups.SimpleBackups;
 import de.melanx.simplebackups.StorageSize;
 import de.melanx.simplebackups.ToolsLoader;
@@ -16,7 +17,7 @@ import java.io.IOException;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -41,7 +42,8 @@ public abstract class CompressionBase {
             server.executeBlocking(() -> server.saveEverything(true, false, true));
         }
 
-        FileStore fileStore = Files.getFileStore(backupPath);
+        Path resolvedBackupPath = PathUtil.ensureDirectories(backupPath);
+        FileStore fileStore = Files.getFileStore(resolvedBackupPath);
         CompressionBase compressor = switch(format) {
             case ZIP -> new ZipCompression(fileStore, doFullBackup, lastSaved);
             case ZSTD -> {
@@ -66,7 +68,7 @@ public abstract class CompressionBase {
             }
 
             if (doPreCopy) {
-                tempDir = Files.createTempDirectory(backupPath, "simplebackups-precopy-");
+                tempDir = Files.createTempDirectory(resolvedBackupPath, "simplebackups-precopy-");
                 compressor.copyToTemp(levelPath, tempDir);
                 sourceDir = tempDir;
             }
@@ -87,25 +89,24 @@ public abstract class CompressionBase {
 
     public abstract String getExtension();
 
+    protected static void walkSourceTree(Path root, FileVisitor<? super Path> visitor) throws IOException {
+        Files.walkFileTree(root, EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE, visitor);
+    }
+
     protected final void copyToTemp(Path source, Path dest) throws IOException {
         long start = System.currentTimeMillis();
 
         SimpleBackups.LOGGER.info("Pre-copying {} to {}", source, dest);
 
-        Files.walkFileTree(source, new PreCopyFileVisitor(source, dest));
+        CompressionBase.walkSourceTree(source, new PreCopyFileVisitor(source, dest));
         long end = System.currentTimeMillis() - start;
 
-        SimpleBackups.LOGGER.info("Pre-copy took {}ms for {} Bytes", end, StorageSize.getFolderSize(source));
+        SimpleBackups.LOGGER.info("Pre-copy took {}ms for {} Bytes", end, StorageSize.getFolderSize(dest));
     }
 
     protected final void deleteTempDir(Path tempDir) {
         try {
-            Files.walk(tempDir).sorted(Comparator.reverseOrder())
-                    .forEach(p -> {
-                        try {
-                            Files.deleteIfExists(p);
-                        } catch (IOException ignored) {}
-                    });
+            PathUtil.deleteDirectoryTreeSafely(tempDir, (p, e) -> {});
         } catch (IOException e) {
             SimpleBackups.LOGGER.warn("Failed to delete pre-copy temp directory: {}", tempDir, e);
         }
@@ -127,7 +128,10 @@ public abstract class CompressionBase {
             Path target = this.dest.resolve(this.source.relativize(file));
 
             try {
-                Files.createDirectories(target.getParent());
+                Path parent = target.getParent();
+                if (parent != null) {
+                    PathUtil.ensureDirectories(parent);
+                }
                 Files.copy(file, target, StandardCopyOption.COPY_ATTRIBUTES);
             } catch (IOException e) {
                 this.visitFileFailed(file, e);
@@ -168,6 +172,18 @@ public abstract class CompressionBase {
         @Nonnull
         @Override
         public final FileVisitResult visitFile(@Nonnull Path file, @Nonnull BasicFileAttributes attrs) throws IOException {
+            if (attrs.isSymbolicLink()) {
+                // With FOLLOW_LINKS enabled, visitFile only receives symbolic link attributes
+                // when the link target is missing or inaccessible (broken/dangling symlink).
+                SimpleBackups.LOGGER.warn("Skipping broken symbolic link: {}", file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            if (!attrs.isRegularFile()) {
+                SimpleBackups.LOGGER.debug("Skipping non-regular file: {}", file);
+                return FileVisitResult.CONTINUE;
+            }
+
             if (file.endsWith("session.lock")) {
                 return FileVisitResult.CONTINUE;
             }
@@ -206,6 +222,11 @@ public abstract class CompressionBase {
         public FileVisitResult visitFileFailed(@Nonnull Path file, @Nonnull IOException exc) throws IOException {
             if (exc instanceof NoSuchFileException || exc instanceof FileNotFoundException) {
                 SimpleBackups.LOGGER.debug("Skipped vanished file: {}", file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            if (exc instanceof FileSystemLoopException) {
+                SimpleBackups.LOGGER.warn("Skipping symbolic link loop: {}", file);
                 return FileVisitResult.CONTINUE;
             }
 
